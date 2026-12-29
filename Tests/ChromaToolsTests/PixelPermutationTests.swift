@@ -194,6 +194,147 @@ struct PixelPermutationTests {
         #expect(wrong == 0)
     }
 
+    /// Which pixels are selected.
+    enum Region: CaseIterable, Sendable {
+        /// Hard, soft and thin parts, empty and full blocks, one that touches the canvas edge, and isolated pixels.
+        case mixed
+        case feathered, canvas
+
+        func mask(_ size: IntSize) -> GrayBuffer {
+            var mask = GrayBuffer(size: size)
+            for y in 0..<size.height {
+                for x in 0..<size.width {
+                    mask[x, y] = switch self {
+                    case .canvas: 255
+                    case .feathered: UInt8(clamping: min(x - 10, 320 - x, y - 5, 400 - y) * 9)
+                    case .mixed:
+                        if x > 170, y < 120 { (x / 40 + y / 24) % 2 == 0 ? 255 : 0 }
+                        else if y > 300 { UInt8(truncatingIfNeeded: x &* 5 &+ y) | (x % 7 < 5 ? 255 : 0) }
+                        else if x < 60 { (x &* 7 &+ y &* 3) % 41 == 0 ? 255 : 0 }
+                        else if x < 170 { 255 }
+                        else { (x + y) % 90 < 60 ? 255 : 254 }
+                    }
+                }
+            }
+            return mask
+        }
+    }
+
+    /// What a selected turn leaves at `point`, worked out for that pixel alone.
+    private func reference(_ before: RasterContent, _ mask: GrayBuffer, _ permutation: PixelPermutation, _ point: IntPoint) -> SIMD2<UInt64> {
+        let format = before.surface.format
+        func color(_ pixel: SIMD2<UInt64>) -> SIMD4<Float> {
+            withUnsafeBytes(of: pixel) { PixelConversion.read($0.baseAddress!, at: 0, format: format) }
+        }
+        let from = permutation.source(of: point), outgoing = mask[point.x, point.y] == 255, below = bytes(before, point)
+        guard mask[from.x, from.y] == 255 else { return outgoing ? .zero : below }
+        if format == .rgba16u || outgoing { return bytes(before, from) }
+        // A place without a tile has no pixel to land.
+        guard stores(before, from) else { return below }
+        let landing = bytes(before, from), above = color(landing)
+        guard color(below).w > 0, above.w < 1 else { return landing }
+        guard above.w > 0 else { return below }
+        var mixed = SIMD2<UInt64>.zero
+        withUnsafeMutableBytes(of: &mixed) {
+            PixelConversion.write(above + color(below) * (1 - above.w), to: $0.baseAddress!, at: 0, format: format)
+        }
+        return mixed
+    }
+
+    /// The canvas and everywhere its pixels go.
+    private func area(_ canvas: IntSize, _ permutation: PixelPermutation) -> IntRect {
+        let canvas = IntRect(size: canvas)
+        return canvas.union(permutation.mapping.bounds(of: canvas) ?? canvas).insetBy(dx: -2, dy: -2)
+    }
+
+    private func stores(_ raster: RasterContent, _ point: IntPoint) -> Bool {
+        let local = point - raster.offset
+        return raster.surface.tiles[TileCoord(x: floorDiv(local.x, Tile.size), y: floorDiv(local.y, Tile.size))] != nil
+    }
+
+    /// Opaque, clear and translucent samples in runs, with hidden color and a missing tile.
+    private func varied(_ format: PixelFormat) -> RasterContent {
+        var raster = RasterContent(format: format, at: IntPoint(x: -20, y: 13))
+        let size = format.bytesPerPixel
+        for coord in TiledSurface.tileCoords(covering: IntRect(x: 0, y: 0, width: 400, height: 400)) where coord != TileCoord(x: 1, y: 1) {
+            let tile = TiledSurface.tileRect(coord)
+            _ = raster.surface.editTileBytes(at: coord) { output in
+                for y in 0..<Tile.size {
+                    for x in 0..<Tile.size {
+                        let column = tile.x + x, row = tile.y + y, n = column &* 31 ^ row &* 57
+                        let alpha: Float = switch (column / 45 + row / 50) % 4 {
+                        case 0, 1: 1
+                        case 2: 0
+                        default: Float(n & 255) / 255
+                        }
+                        let pixel = output + (y * Tile.size + x) * size
+                        let color = SIMD4(Float(n & 63) / 63, Float(n >> 3 & 63) / 63, Float(n >> 6 & 63) / 63, 1) * alpha
+                        PixelConversion.write(color, to: pixel, at: 0, format: format)
+                        // Color can stay behind where nothing shows.
+                        if alpha == 0, n % 3 == 0 { pixel.storeBytes(of: UInt8(truncatingIfNeeded: n) | 1, as: UInt8.self) }
+                    }
+                }
+                return true
+            }
+        }
+        return raster
+    }
+
+    /// Whole runs are copied at once. Every byte is what looking at each pixel gives.
+    @Test(arguments: turns, PixelFormat.allCases)
+    func aSelectedTurnIsExactAtItsEdges(turn: CGAffineTransform, format: PixelFormat) throws {
+        let before = varied(format), permutation = try permutation(turn), canvas = IntSize(width: 340, height: 420)
+        for region in Region.allCases where region == .mixed || turn == Self.turns[1] {
+            let mask = region.mask(canvas), after = before.permuting(Selection(mask: mask), with: permutation)
+            let area = area(canvas, permutation)
+            var wrong = 0
+            for y in area.minY..<area.maxY {
+                for x in area.minX..<area.maxX {
+                    let point = IntPoint(x: x, y: y)
+                    if bytes(after, point) != reference(before, mask, permutation, point) { wrong += 1 }
+                }
+            }
+            #expect(wrong == 0, "\(region)")
+            // A tile whose pixels all stay the same is still the same tile.
+            for (coord, tile) in before.surface.tiles where after.surface.tiles[coord]?.version != tile.version {
+                let rect = TiledSurface.tileRect(coord).offset(by: before.offset)
+                let changed = (rect.minY..<rect.maxY).contains { y in
+                    (rect.minX..<rect.maxX).contains { bytes(after, IntPoint(x: $0, y: y)) != bytes(before, IntPoint(x: $0, y: y)) }
+                }
+                #expect(changed, "\(region): \(coord)")
+            }
+        }
+    }
+
+    @Test(arguments: turns, CMYKFormat.allCases)
+    func aSelectedTurnOfInksIsExactAtItsEdges(turn: CGAffineTransform, format: CMYKFormat) throws {
+        let canvas = IntSize(width: 340, height: 420), permutation = try permutation(turn)
+        var before = CMYKRaster(format: format, at: IntPoint(x: 9, y: -14))
+        let maximum = Int(format.maximum) + 1
+        // Leaves a tile out on the right.
+        for part in [IntRect(x: 9, y: 0, width: 256, height: 400), IntRect(x: 265, y: 0, width: 60, height: 200)] {
+            before.edit(part) { point, _ in
+                let n = point.x &* 131 &+ point.y &* 257
+                func code(_ i: Int) -> UInt16 { UInt16((n &* (2 * i + 1)) % maximum) }
+                return CMYKSample(ink: SIMD4(code(0), code(1), code(2), code(3)), alpha: point.x % 50 < 20 ? 0 : code(4))
+            }
+        }
+        for region in Region.allCases where region == .mixed || turn == Self.turns[1] {
+            let mask = region.mask(canvas), after = before.permuting(Selection(mask: mask), with: permutation)
+            let area = area(canvas, permutation)
+            var wrong = 0
+            for y in area.minY..<area.maxY {
+                for x in area.minX..<area.maxX {
+                    let point = IntPoint(x: x, y: y), from = permutation.source(of: point)
+                    let expected = mask[from.x, from.y] == 255 ? before.sample(at: from)
+                        : mask[x, y] == 255 ? .clear : before.sample(at: point)
+                    if after.sample(at: point) != expected { wrong += 1 }
+                }
+            }
+            #expect(wrong == 0, "\(region)")
+        }
+    }
+
     /// A pasted or filled layer can hold one tile many times. Turning it doesn't store it many times.
     @Test func tilesThatShareTheirPixelsStillDo() throws {
         let turn = ImageMapping(Self.turns[1])

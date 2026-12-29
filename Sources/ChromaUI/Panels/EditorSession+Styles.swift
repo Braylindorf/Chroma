@@ -3,6 +3,42 @@
 import ChromaCore
 import Foundation
 
+extension LayerStyle {
+    /// One drawing rule for the whole layer. Only the first effect can choose it.
+    func matchingDrawing(of target: LayerStyle?) -> LayerStyle {
+        guard let target, !target.isEmpty else { return self }
+        var result = self
+        result.usesCoverageDrawing = target.usesCoverageDrawing
+        return result
+    }
+}
+
+extension EditorSession {
+    /// Says so when effects from `style` look different on `layers`, whose own drawing they took over.
+    func explainEffectDrawingChange(in style: LayerStyle, on layers: Set<LayerID>, only kind: LayerEffectKind? = nil) {
+        guard style.isEnabled else { return }
+        var moved = LayerStyle()
+        for effect in LayerEffectKind.present(in: style) where kind == nil || kind == effect { effect.copy(from: style, into: &moved) }
+        moved.usesCoverageDrawing = true
+        let blendsDifferently = layers.contains { id in
+            guard var layer = document.layer(id) else { return false }
+            layer.style = moved
+            return layer.drawsEffectsOnComposite()
+        }
+        let affected = blendsDifferently || LayerEffectKind.allCases.contains { effect in
+            guard (kind == nil || kind == effect), effect.isEnabled(in: style) else { return false }
+            switch effect {
+            case .stroke, .dropShadow, .innerShadow, .outerGlow, .innerGlow: return true
+            case .gradientOverlay: return style.gradientOverlay?.style != .linear
+            case .bevelEmboss, .satin, .colorOverlay, .patternOverlay: return false
+            }
+        }
+        if affected {
+            showMessage(layers.count > 1 ? "Effects may look different on some layers." : "Effects may look different on this layer.")
+        }
+    }
+}
+
 // MARK: - Effect kinds
 
 /// The effects, in the order the Layer Style dialog and Layers panel list them.
@@ -93,6 +129,7 @@ enum LayerEffectKind: String, CaseIterable, Identifiable, Codable, Sendable {
     /// Copies this effect from `src` into `dst` (replacing it). When `src` lacks it, `dst` loses it too,
     /// unless `fallbackToFactory` is set, in which case the factory settings are used. Pattern Overlay has none.
     func copy(from src: LayerStyle, into dst: inout LayerStyle, fallbackToFactory: Bool = false) {
+        if dst.isEmpty { dst.usesCoverageDrawing = src.usesCoverageDrawing }
         let f = fallbackToFactory
         switch self {
         case .bevelEmboss: dst.bevelEmboss = src.bevelEmboss ?? (f ? BevelEmbossEffect() : nil)
@@ -153,6 +190,18 @@ final class LayerStyleDefaults {
         return s
     }
 
+    // Defaults share a preferences record, but can come from different layers.
+    // Older records have a single drawing rule for every saved effect.
+    private var legacyDefaults: Set<String> {
+        if let names = store.stringArray(forKey: key + ".legacy") { return Set(names) }
+        let s = saved
+        return s.usesCoverageDrawing == true ? [] : Set(LayerEffectKind.present(in: s).map(\.rawValue))
+    }
+
+    func usesCoverageDrawing(for kind: LayerEffectKind) -> Bool? {
+        legacyDefaults.contains(kind.rawValue) ? nil : true
+    }
+
     /// Saves `kind`'s settings from `style` as its default.
     func makeDefault(_ kind: LayerEffectKind, from style: LayerStyle) {
         var s = saved
@@ -162,15 +211,24 @@ final class LayerStyleDefaults {
             let preset = ChromaCore.Pattern(id: overlay.pattern.id, name: overlay.pattern.name, width: 1, height: 1, rgba8: Data(count: 4))
             s.patternOverlay?.fill = PatternFill(pattern: preset, scale: overlay.scale, angle: overlay.angle, offset: overlay.offset,
                                                  linkWithLayer: overlay.linkWithLayer)
+            s.patternOverlay?.fill.placement.usesPixelGrid = overlay.fill.placement.usesPixelGrid
         }
         kind.setEnabled(true, in: &s, defaults: s)
-        if let data = try? JSONEncoder().encode(s) { store.set(data, forKey: key) }
+        if let data = try? JSONEncoder().encode(s) {
+            var legacy = legacyDefaults
+            if style.usesCoverageDrawing == true { legacy.remove(kind.rawValue) }
+            else { legacy.insert(kind.rawValue) }
+            store.set(data, forKey: key)
+            store.set(legacy.sorted(), forKey: key + ".legacy")
+        }
     }
 
     /// Replaces `kind` in `style` with its default, keeping whether it was on.
     func resetToDefault(_ kind: LayerEffectKind, in style: inout LayerStyle, using defaults: LayerStyle? = nil) {
         let wasOn = kind.isEnabled(in: style) || !kind.isPresent(in: style)
-        kind.copy(from: defaults ?? self.style, into: &style, fallbackToFactory: true)
+        var source = defaults ?? self.style
+        if defaults == nil { source.usesCoverageDrawing = usesCoverageDrawing(for: kind) }
+        kind.copy(from: source, into: &style, fallbackToFactory: true)
         kind.setEnabled(wasOn, in: &style)
     }
 
@@ -255,10 +313,12 @@ extension EditorSession {
     func transferLayerStyle(from source: LayerID, to target: LayerID, copy: Bool) {
         endPendingToolEdits()
         guard source != target, let style = document.layer(source)?.style, styleProblem(document.layer(target)) == nil else { return }
+        let replacement = style.matchingDrawing(of: document.layer(target)?.style)
         perform(copy ? "Copy Layer Style" : "Move Layer Style") { d in
-            d.updateLayer(target) { $0.style = style }
+            d.updateLayer(target) { $0.style = replacement }
             if !copy { d.updateLayer(source) { $0.style = nil } }
         }
+        if replacement.usesCoverageDrawing != style.usesCoverageDrawing { explainEffectDrawingChange(in: replacement, on: [target]) }
     }
 
     /// Drag one effect row onto another layer: moves that effect (⌥ copies it), replacing the target's own.
@@ -273,19 +333,25 @@ extension EditorSession {
             d.updateLayer(target) { $0.style = dst }
             if !copy { d.updateLayer(source) { $0.style = src.isEmpty ? nil : src } }
         }
+        if dst.usesCoverageDrawing != src.usesCoverageDrawing { explainEffectDrawingChange(in: dst, on: [target], only: kind) }
     }
 
-    /// Live blend mode / opacity / fill change from the dialog's Blending Options (no history step;
-    /// the dialog's OK records one).
-    func setLayerBlendingLive(_ id: LayerID, blendMode: ChromaCore.BlendMode, opacity: Float, fillOpacity: Float,
+    /// Live change from the dialog's Blending Options (no history step; the dialog's OK records one). Nil leaves a value alone.
+    func setLayerBlendingLive(_ id: LayerID, blendMode: ChromaCore.BlendMode?, opacity: Float?, fillOpacity: Float?,
+                              blendsClippedLayersAsGroup: Bool?, blendsInteriorEffectsAsGroup: Bool?,
                               layerMaskHidesEffects: Bool?, vectorMaskHidesEffects: Bool?) {
         endPendingToolEdits()
         let allowsEffects = allows(.layerEffects)
+        let isCMYK = document.colorMode == .cmyk
         document.updateLayer(id) { l in
-            l.blendMode = blendMode
-            l.opacity = min(max(opacity, 0), 1)
-            l.fillOpacity = min(max(fillOpacity, 0), 1)
+            if let blendMode, !isCMYK || blendMode == .normal || (blendMode == .passThrough && l.isGroup) {
+                l.blendMode = blendMode
+            }
+            if let opacity { l.opacity = min(max(opacity, 0), 1) }
+            if let fillOpacity { l.fillOpacity = min(max(fillOpacity, 0), 1) }
             if allowsEffects, l.kind != .adjustment {
+                if let blendsClippedLayersAsGroup { l.blendsClippedLayersAsGroup = blendsClippedLayersAsGroup }
+                if let blendsInteriorEffectsAsGroup { l.blendsInteriorEffectsAsGroup = blendsInteriorEffectsAsGroup }
                 if let layerMaskHidesEffects, l.mask != nil { l.layerMaskHidesEffects = layerMaskHidesEffects }
                 if let vectorMaskHidesEffects, l.vectorMask != nil { l.vectorMaskHidesEffects = vectorMaskHidesEffects }
             }
@@ -299,21 +365,44 @@ extension ChromaDocument {
     var styledLayers: [Layer] { allLayers.filter { $0.style != nil } }
 
     /// True when at least one layer has effects and every styled layer's effects are hidden.
-    var allEffectsHidden: Bool { styleCensus.styled > 0 && styleCensus.enabled == 0 }
+    var allEffectsHidden: Bool {
+        let census = layerCensus()
+        return census.styled > 0 && census.enabled == 0
+    }
 
-    /// Layer count and styled-layer counts in one walk, without copying the tree (menu facts run this on every
-    /// structural change).
-    var styleCensus: (layers: Int, styled: Int, enabled: Int) {
-        var n = 0, styled = 0, enabled = 0
-        func walk(_ list: [Layer]) {
+    /// Menu facts need both styles and Merge Visible on every structural change. Check both in one walk.
+    /// Only the command itself collects IDs. Its first visible top-level layer receives the merged pixels.
+    func layerCensus(merging include: (LayerID) -> Void = { _ in })
+        -> (styled: Int, enabled: Int, earlier: Bool, mergeVisibleReason: String?) {
+        var styled = 0, enabled = 0, earlier = false, visible = 0
+        var blockedClip: String?
+        func walk(_ list: [Layer], topLevel: Bool, mergingGroup: Bool) {
+            var baseVisible: Bool?
             for l in list {
-                n += 1
-                if let s = l.style { styled += 1; if s.isEnabled { enabled += 1 } }
-                if case .group(let g) = l.content { walk(g.children) }
+                if baseVisible == nil || !l.isClippingMask { baseVisible = l.isVisible }
+                let shown = l.isVisible && baseVisible == true
+                if topLevel && shown {
+                    visible += 1
+                    include(l.id)
+                } else if mergingGroup && l.isVisible && !shown && blockedClip == nil {
+                    // Replacing a visible group would discard this clip along with its hidden base.
+                    blockedClip = l.name
+                }
+                if let s = l.style {
+                    styled += 1
+                    if s.isEnabled { enabled += 1 }
+                    if !earlier { earlier = l.usesEarlierDrawing }
+                } else if !earlier, l.kind == .gradientFill || l.kind == .patternFill {
+                    earlier = l.usesEarlierDrawing
+                }
+                if case .group(let g) = l.content {
+                    walk(g.children, topLevel: false, mergingGroup: topLevel ? shown : mergingGroup)
+                }
             }
         }
-        walk(layers)
-        return (n, styled, enabled)
+        walk(layers, topLevel: true, mergingGroup: false)
+        let reason = blockedClip.map { "Show the clipping base for “\($0)” before merging." }
+        return (styled, enabled, earlier, visible > 1 ? reason : "Only one layer is visible.")
     }
 
     /// The selected layers (or the active one) include one with a style: what Clear Layer Style acts on.

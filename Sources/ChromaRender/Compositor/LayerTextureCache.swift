@@ -48,6 +48,8 @@ final class LayerTextureCache {
         shapesEffects ? shapeMasks[layer] : masks[layer]
     }
 
+    func effectShapeMask(for layer: LayerID) -> Mask? { effectShapeMasks[layer] }
+
     private func coverageBinding(_ coverage: LayerCoverage, in region: IntRect, word: Bool,
                                context: MetalContext, needsLinkedMask: Bool) throws -> Mask? {
         guard let revision = coverage.vector?.revision ?? coverage.pixel?.revision else { return nil }
@@ -61,6 +63,7 @@ final class LayerTextureCache {
     private(set) var rasters: [LayerID: Raster] = [:]
     private(set) var masks: [LayerID: Mask] = [:]
     private var shapeMasks: [LayerID: Mask] = [:]
+    private var effectShapeMasks: [LayerID: Mask] = [:]
     let grid: DisplayGrid
 
     init(grid: DisplayGrid = .full) { self.grid = grid }
@@ -100,7 +103,10 @@ final class LayerTextureCache {
                 }
                 let linkedPreview = node.transform?.linkedMaskBounds != nil
                 let pixel = layer.mask.flatMap { $0.isEnabled && !linkedPreview ? $0 : nil }
-                let vector = (node.transformedVectorMask ?? layer.vectorMask).flatMap { $0.affectsCoverage ? $0 : nil }
+                let effectShape = styled && layer.vectorMask == nil && !layer.vectorMaskHidesEffects
+                    ? (node.transformedEffectShapeMask ?? layer.effectShapeMask).flatMap { $0.affectsCoverage ? $0 : nil }
+                    : nil
+                let vector = (node.transformedVectorMask ?? layer.vectorMask ?? effectShape).flatMap { $0.affectsCoverage ? $0 : nil }
 
                 func bind(_ pixel: LayerMask?, _ vector: VectorMask?, shapesEffects: Bool) throws {
                     let sample = shapesEffects ? content : region
@@ -130,6 +136,15 @@ final class LayerTextureCache {
                 } else {
                     try bind(pixel, nil, shapesEffects: pixelShapes)
                     try bind(nil, vector, shapesEffects: vectorShapes)
+                }
+                if let effectShape {
+                    if pixel == nil || pixelShapes != vectorShapes {
+                        effectShapeMasks[layer.id] = mask(for: layer.id, shapesEffects: vectorShapes)
+                    } else {
+                        effectShapeMasks[layer.id] = try coverageBinding(
+                            LayerCoverage(pixel: nil, vector: effectShape), in: content,
+                            word: node.vectorMaskWords, context: context, needsLinkedMask: false)
+                    }
                 }
             }
             if !node.children.isEmpty {

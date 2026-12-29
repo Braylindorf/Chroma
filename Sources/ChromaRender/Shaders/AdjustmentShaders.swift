@@ -65,6 +65,31 @@ extension ShaderSources {
         return adj_rgb(hsl);
     }
 
+    // Row 0 holds the Master shifts and the number of ranges, two rows each.
+    template <bool ranged>
+    float3 adj_hue_saturation(float3 c, device const float4 *p) {
+        #pragma clang fp contract(off) reassociate(off)
+        float hue = 0;
+        float3 shift = float3(p[0].xy, 0), out = c;
+        if constexpr (ranged) {
+            float3 hsl = adj_hsl<true>(c);
+            hue = hsl.x;
+            if (hsl.y > 0) {
+                for (uint i = 0; i < uint(p[0].w); ++i) {
+                    shift += p[2 + 2 * i].rgb * adj_hue_weight(hue * 360, p[1 + 2 * i]);
+                }
+            }
+            float light = clamp(shift.z, -1.0f, 1.0f);
+            out += ((light < 0 ? adj_min(c) : adj_max(c)) - c) * abs(light);
+        }
+        out += ((p[0].z < 0 ? 0.0f : 1.0f) - out) * abs(p[0].z);
+        if (shift.x == 0 && shift.y == 0) return out;
+        float3 hsl = adj_hsl(out);
+        float saturation = shift.y <= 0 || hsl.y <= 0 ? saturate(hsl.y + hsl.y * shift.y) :
+                           shift.y < 1 ? min(precise::divide(hsl.y, 1 - shift.y), 1.0f) : 1.0f;
+        return adj_rgb(float3((ranged ? hue : hsl.x) + shift.x, saturation, hsl.z));
+    }
+
     float3 adj_set_luma(float3 c, float target) {
         if (target <= 0) return float3(0);
         if (target >= 1) return float3(1);
@@ -117,7 +142,7 @@ extension ShaderSources {
         float3 change = 0;
         for (uint i = 0; i < 9; ++i) {
             float4 a = p[i + 1];
-            float3 delta = (1 - a.rgb) * (1 - a.w) - 1;
+            float3 delta = p[0].y ? (1 - a.rgb) * (1 - a.w) - 1 : (-1 - a.rgb) * a.w - a.rgb;
             if (!p[0].x) delta *= 1 - c;
             change += clamp(delta * weights[i], -c * weights[i], (1 - c) * weights[i]);
         }
@@ -155,6 +180,25 @@ extension ShaderSources {
         case 3:
             return float3(adj_expose(c.x, p[0]), adj_expose(c.y, p[0]), adj_expose(c.z, p[0]));
         case 4: {
+            if (!p[0].z) {
+                float v = clamp(p[0].x, -1.0f, 1.0f), s = clamp(p[0].y, -1.0f, 1.0f);
+                if (v < 0.0f) {
+                    float3 hsl = adj_hsl(c);
+                    float skin = max(0.0f, 1 - abs(hsl.x - 0.08f) / 0.12f);
+                    hsl.y += v * (1 - 0.75f * skin) * hsl.y * hsl.y;
+                    c = adj_rgb(hsl);
+                }
+                if (v <= 0.0f && s == 0.0f) return c;
+                float3 light = powr(saturate(c), float3(2.2f));
+                float peak = adj_max(light), span = peak - adj_min(light);
+                if (span <= 0.0f) return c;
+                float ratio = adj_min(light) / peak, red = max(0.0f, (light.r - light.g) / span);
+                float amount = max(0.0f, v) * (1 - abs(s)) * ratio / (1 + ratio) * (1 - 0.42f * red);
+                float gray = chroma_luma(light), pivot = mix(peak, gray, ratio);
+                float gain = s * (1 + 0.8f * max(0.0f, s));
+                float3 adjusted = light + (light - gray) * gain + (light - pivot) * amount;
+                return powr(saturate(adjusted), float3(1.0f / 2.2f));
+            }
             float3 hsl = adj_hsl(c);
             float skin = max(0.0f, 1 - abs(hsl.x - 0.08f) / 0.12f);
             float vibrance = p[0].x * (1 - 0.75f * skin);
@@ -164,9 +208,12 @@ extension ShaderSources {
             return adj_rgb(hsl);
         }
         case 5: {
-            float3 hsl = adj_hsl(c);
-            if (p[0].w) hsl = float3(p[0].x, saturate(p[0].y), chroma_luma(c));
-            else {
+            float3 hsl;
+            if (p[0].w) {
+                float level = p[0].w < 0 ? chroma_luma(c) : (adj_max(c) + adj_min(c)) * 0.5f;
+                hsl = float3(p[0].x, saturate(p[0].y), level);
+            } else {
+                hsl = adj_hsl(c);
                 hsl.x += p[0].x;
                 hsl.y = saturate(hsl.y + hsl.y * p[0].y);
             }
@@ -209,12 +256,15 @@ extension ShaderSources {
             return adj_gradient(saturate(t), p);
         }
         case 15: {
-            float3 t = saturate(c) * 1024;
-            uint3 i = min(uint3(t), 1023u);
+            float last = p[0].y;
+            float3 t = saturate(c) * last;
+            uint3 i = min(uint3(t), uint(last) - 1);
             return mix(float3(p[i.x].x, p[i.y].x, p[i.z].x), float3(p[i.x + 1].x, p[i.y + 1].x, p[i.z + 1].x), t - float3(i));
         }
         case 16: return float3((adj_min(c) + adj_max(c)) * 0.5f);
         case 18: return adj_hue_ranges(c, p);
+        case 19: return adj_hue_saturation<false>(c, p);
+        case 21: return adj_hue_saturation<true>(c, p);
         default: return c;
         }
     }
@@ -275,6 +325,28 @@ extension ShaderSources {
         return copysign(result, light);
     }
 
+    // BrightnessContrastCurve. Row 0 holds the slope, Contrast and whether Brightness is negative (w), row 1 the shoulder.
+    float adj_brightness_contrast(float x, device const float4 *p) {
+        #pragma clang fp contract(off) reassociate(off)
+        if (x <= 0) return 0;
+        if (x >= 1) return 1;
+        float slope = p[0].x, knee = p[1].x, steepness = p[1].y, bend = p[1].z, height = p[1].w, y;
+        if (p[0].w == 0) {
+            float u = (x - knee) / (1 - knee);
+            y = x <= knee ? x * slope : 1 - (1 - height) * (1 - u) * precise::exp(-u * (steepness + bend * u));
+        } else if (x <= height) {
+            y = precise::divide(x, slope);
+        } else {
+            float target = -precise::log(precise::divide(1 - x, 1 - height)), z = target / (steepness + 1);
+            for (uint i = 0; i < 5; ++i) {
+                float rest = precise::exp(-z), u = 1 - rest;
+                z -= (z + u * (steepness + bend * u) - target) / (1 + rest * (steepness + 2 * bend * u));
+            }
+            y = 1 - (1 - knee) * precise::exp(-z);
+        }
+        return saturate(y - p[0].y * precise::sinpi(2 * y));
+    }
+
     float3 adj_apply_unbounded(float3 c, device const float4 *p, uint operation, uint2 xy) {
         float scale = max(abs(adj_min(c)), abs(adj_max(c))) > 0x1p100f ? 0x1p32f : 1.0f;
         switch (operation) {
@@ -310,11 +382,15 @@ extension ShaderSources {
             float red = dot(input, p[0]);
             return adj_fit_float32(p[3].x ? float3(red) : float3(red, dot(input, p[1]), dot(input, p[2])), scale);
         }
-        case 4: case 5: case 7: case 10: case 15: case 18: {
+        case 4: case 5: case 7: case 10: case 15: case 18: case 19: case 21: {
             float peak = max(1.0f, adj_max(c));
             float3 base = precise::divide(max(c, 0.0f), float3(peak));
             float3 residual = operation == 7 ? float3(0) : min(c, 0.0f);
             if (operation != 15) return adj_apply(base, p, operation, xy) * peak + residual;
+            if (!p[0].z) {
+                return float3(adj_brightness_contrast(base.x, p), adj_brightness_contrast(base.y, p),
+                              adj_brightness_contrast(base.z, p)) * peak + residual;
+            }
             float3 x = base / (base + (1 - base) * p[0].x);
             float contrast = p[0].y;
             float3 adjusted = contrast < 0 ? x + (0.5f - x) * -contrast :
@@ -381,6 +457,9 @@ extension ShaderSources {
                 break;
             case 18:
                 adjusted = adj_hue_ranges(precise::divide(float3(original.rgb), float3(65535.0f)), parameters);
+                break;
+            case 21:
+                adjusted = adj_hue_saturation<true>(precise::divide(float3(original.rgb), float3(65535.0f)), parameters);
                 break;
             default:
                 adjusted = adj_apply(straight, parameters, args.x, xy + args.yz);

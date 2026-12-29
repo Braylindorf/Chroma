@@ -138,6 +138,7 @@ public extension EditorSession {
     /// Reads the image Color Range works on, off the main actor.
     package func colorRangeSource() -> @Sendable () throws -> ColorRangeImage {
         let canvas = document.size
+        if let reason = ImageOps.newMaskReason(canvas) { return { throw FilterError.notEditable(reason) } }
         if let source = exactCompositeSource() {
             let bounds = document.bounds
             return { ColorRangeImage(raster: try source(bounds), canvas: canvas) }
@@ -159,6 +160,7 @@ public extension EditorSession {
     package func selectColorRange(_ samples: ColorRangeSamples, fuzziness: Double, inverted: Bool) -> Bool {
         guard allows(.colorSelection) else { return false }
         endPendingToolEdits()
+        guard allowsNewSelection() else { return false }
         let image: ColorRangeImage
         do {
             // The source below reads the composite this keeps for the commands that follow.
@@ -177,19 +179,30 @@ public extension EditorSession {
 
     /// The Delete key on the canvas clears a selection on the paint target or deletes the selected layers.
     func deleteSelectedPixelsIfPossible() -> Bool {
+        // While a selection is being made or dragged, Delete is about pixels, even if none stay selected.
+        let aimsAtPixels = SelectionTools.isWorkingOnSelection(in: self)
         // A released selection decides what Delete targets. With no selection, what Move holds goes
         // with its layer, and a refused delete leaves it alone.
         endPendingToolEdits(sparing: .move)
-        guard document.selection != nil else { return deleteSelectedLayers() }
+        guard aimsAtPixels || document.selection != nil else { return deleteSelectedLayers() }
+        if document.selection != nil, let reason = reasonToKeepSelectedPixels {
+            showMessage(reason)
+            return true
+        }
 
         endPendingToolEdits()
         guard document.selection != nil else {
             showMessage("No selection is left on the canvas, so nothing was deleted.")
             return true
         }
-        guard paintTarget == .mask || document.activeLayer?.kind == .pixels else { return false }
         clearSelectedPixels()
         return true
+    }
+
+    /// Why Delete can't clear the selected part of the paint target (nil: it can).
+    private var reasonToKeepSelectedPixels: String? {
+        if paintTarget == .pixels, document.activeLayer?.kind != .pixels { return availability.needsPixelLayer }
+        return availability.clearPixels
     }
 
     // MARK: Filters
@@ -417,7 +430,13 @@ public extension EditorSession {
         guard allows(.trim) else { return }
         endPreviewIfNeeded()
         endPendingToolEdits()
-        let result = ImageOps.trim(document)
+        let result: Document
+        do {
+            result = try ImageOps.trim(document, renderedBounds: compositor.trimBounds)
+        } catch {
+            showMessage((error as? RenderError)?.description ?? error.localizedDescription)
+            return
+        }
         guard result.size != document.size else { return }
         performImmediately("Trim") { $0 = result }
         fitOnScreen(animated: false)

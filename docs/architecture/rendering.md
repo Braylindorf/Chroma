@@ -13,6 +13,9 @@ their buffering behavior are covered in [Files](files.md).
    or leaves CMYK or Float32 presentation. The renderer configures the drawable's color-space tag.
    See [RGB and Grayscale presentation](#rgb-and-grayscale-presentation).
 2. [`CanvasRenderer.schedulePreparation`](../../Sources/ChromaRender/Canvas/CanvasRenderer.swift) coalesces setters from the same input event.
+   After a 100 ms pause, paint at a settled viewport can send its snapshot to a free worker
+   during the input handler. The view supplies selection changes first. Continuous strokes keep
+   coalescing, with one pending snapshot and accumulated damage during preparation or submission.
    The main actor owns view and layer geometry, visibility, viewport, selection, frame scheduling and
    in-flight presentation state. It captures the inputs for a slice of work on its serial preparation
    queue. [`CanvasTarget.covering`](../../Sources/ChromaRender/Canvas/CanvasTarget.swift) maps the visible view back into document pixels and
@@ -25,17 +28,23 @@ their buffering behavior are covered in [Files](files.md).
    retries once with full damage. A coarse preview during that retry can still need refinement.
    A second failure waits for new input even if an intermediate frame succeeded. See
    [`ViewportComposite.renderFrame`](../../Sources/ChromaRender/Compositor/ViewportComposite.swift).
+   [`DisplayOverview`](../../Sources/ChromaRender/Compositor/DisplayOverview.swift) can reject a stale preview
+   from the active top-level layer’s raster and mask revisions before constructing a render plan. A cache hit still
+   requires the complete layer state, including nested content and blend settings.
 4. [`CanvasRenderer.draw(in:)`](../../Sources/ChromaRender/Canvas/CanvasRenderer.swift) pairs the captured view size with its drawable size,
    viewport and prepared frame. Panning can reproject available pixels while new coverage is prepared.
-   The main actor schedules the draw on the same serial queue as preparation, ordering reads of the
-   current frame ahead of writes for the next revision.
+   The first viewport change after a pause can reproject immediately. Continued changes follow
+   the display link. The main actor schedules the draw on the same serial queue as preparation,
+   ordering reads of the current frame ahead of writes for the next revision.
 5. [`CanvasPresentation.submit`](../../Sources/ChromaRender/Canvas/CanvasPresentation.swift) acquires the drawable directly from the CAMetalLayer,
    checks visibility and checks that its dimensions still match the captured geometry. A stale resize
    drawable is dropped. [`encodeCanvasFrame`](../../Sources/ChromaRender/Canvas/CanvasRenderer.swift) maps the document into the drawable.
    The transparency checkerboard follows the document origin and axes. Its squares stay eight points
    wide and tall on screen at every zoom and pixel aspect ratio.
-   The worker encodes any eligible ants overlay, presents and commits. Completion frees the presentation
-   slot. A drawable’s presented handler is the evidence that a sampled frame reached the display.
+   The layer has two drawables to limit the queue of older frames. By default, while the worker waits
+   for a drawable, new edits accumulate damage on the main actor. After submission, the next preparation
+   takes the newest snapshot, including those edits. GPU completion frees the presentation slot.
+   A positive drawable presentation time is evidence that a sampled frame reached the display.
 
 A new window starts drawing after its first occlusion notification, so its first frame reaches the screen
 after the window does. Until then (`CanvasRenderer.onNextPresent`), [`CanvasNSView`](../../Sources/ChromaUI/Canvas/CanvasNSView.swift)
@@ -120,6 +129,11 @@ A dirty rectangle is a hint from an editor. An undo can reinstate an
 old tile, a mask can move, and a layer property can change without writing any pixels. The following
 state lets two compositors use the same immutable uploads while updating their own frames.
 
+[`RenderTextureLRU`](../../Sources/ChromaRender/Compositor/RenderTextureLRU.swift) keeps keys linked in
+order of use. Reads and replacements move a key to the newest end. After submission, trimming
+visits only the entries it evicts, even when a single dab changes a few tiles in a large pyramid.
+The cache charges each binding's byte cost and ignores inserts larger than the budget.
+
 | State | What determines reuse |
 | --- | --- |
 | [`CompositeDamage`](../../Sources/ChromaRender/Compositor/Compositor+Damage.swift) | Each compositor tracks per-layer surface revisions, coordinate-to-version maps and enabled mask revisions. Added, edited and removed tiles damage their placed bounds. [`ViewportComposite.update`](../../Sources/ChromaRender/Compositor/ViewportComposite.swift) also compares canvas, render plan, transform, style extent and target. |
@@ -142,7 +156,9 @@ size of at most one sixteenth of the radius. Pixel masks box-average into those
 cells, while vector masks draw into the same grid. Bilinear reconstruction uses the
 cell centers and remains independent of the crop and display scale. Each crop reads the
 same outside value, so an edge can cross stored mask, composite and export boundaries
-without seams. Brush publications carry the recent document-space edits, and damage
+without seams. A pixel mask with `featherCanvas` repeats its outer samples for the blur where a side
+coincides with that canvas. This includes the part of the last cell beyond the right or bottom edge.
+Moving a side off the edge restores its normal outside coverage. Brush publications carry the recent document-space edits, and damage
 includes the feather and interpolation support. A move damages both mask positions. Expanding a mask
 starts a fresh coverage revision because its local crops can now address different pixels.
 A mask resolves its Boolean boundary before placement or perspective subdivision. For an inverted area,
@@ -166,6 +182,12 @@ handling consistent in downsampling and presentation. [`ViewportComposite.render
 discards incremental state after a failed frame. A pending provisional region still needs refinement
 even if the next edit supplies an empty dirty hint.
 
+At reduced zoom, progressive refinement builds smaller backdrop checkpoints than a settled
+viewport uses. On a cache miss, the settled compositor can assemble a larger checkpoint with
+one GPU blit pass if the smaller pieces cover it exactly and every lower layer still matches.
+Otherwise it composites the lower layers as usual. The assembled texture uses the existing
+checkpoint budget and follows the same invalidation rules.
+
 RGBA16U uses a shader-read `rgba16Unorm` texture over the tile allocation, with an upload in
 the same format if the linear binding fails. `CompositePlane.tileFormat` identifies raw tiles and
 their association. Both backends read UInt16 taps as float and associate each tap before compositing
@@ -177,12 +199,64 @@ half-float intermediates. Layered PSD export reads the original words from stora
 [`CompositePass.compositeClippingChain`](../../Sources/ChromaRender/Compositor/CompositePass.swift) applies
 consecutive clipped siblings in stack order to the base’s straight colors. Each adjustment mixes its blend
 result into those colors using its opacity and mask, preserving alpha. The stack takes the base’s coverage, mask, opacity and blend mode when it meets the
-backdrop. An unclipped adjustment acts on the composite below it. An adjustment has no independent
+backdrop, unless the base [blends on its own](#blending-groups). An unclipped adjustment acts on the composite below it. An adjustment has no independent
 coverage to serve as a clipping base. A clipped layer at the bottom of a sibling stack renders as
 unclipped and can serve as the base for the clips above it.
 [`CPUComposite`](../../Sources/ChromaCore/Blending/CPUComposite.swift) applies the same chain rules to point
 samples for `TrimComposite` and the native PNG preview.
-Pattern Overlay samples its tile in the CPU composite. Effects with geometric masks and native inks use dedicated renderers.
+The CPU samples Pattern Overlay followed by Gradient Overlay, using the placed raster or the canvas
+and any masks that shape the gradient. Effects with geometric masks and native inks use dedicated renderers.
+
+### Fill
+
+Fill is extra opacity in most blend modes. Color Burn, Linear Burn, Color Dodge, Linear Dodge (Add) and Vivid Light
+have a source color that leaves the backdrop alone, `BlendMode.fillNeutral`. There Fill moves the source toward that color
+before the blend, while opacity and masks still weight the result, so a half-filled layer burns or dodges
+less instead of fading a full-strength result. Where the backdrop is transparent there is nothing to blend with and Fill is
+coverage. Such layers use the kernel `chroma_composite_fill`, so the others don't check for it at every pixel. The rule covers layers, isolated groups, clipping bases and adjustments in
+[`BlendMath.composite`](../../Sources/ChromaCore/Blending/BlendMath.swift), `CPUComposite` and `chroma_composite_at`.
+
+A Pass Through group at 100% Fill with no visible clips composites its children straight onto the backdrop, and its
+opacity and mask mix that result back. Below 100% or with a visible clip, even an empty one, the children composite
+onto a plane of their own. Its alpha supplies the clipping coverage. The stack draws as Normal at opacity times Fill.
+An adjustment inside the group then changes only the group's pixels. A child in another blend mode still sees the
+backdrop. `CompositePlane.group` hands it to
+`chroma_composite_group_backdrop`, which weights it by `(Fill + a) / (1 + a)` for a child of coverage `a`. At 100% Fill
+that is the whole backdrop, so nothing jumps for such children as Fill reaches 100%.
+Exterior effects use the same backdrop even on a Normal child. Their own coverage, including the
+layer opacity and mask, determines how much shows through. A shadow that also lies under the content
+uses its full coverage on both sides of the edge.
+
+A layer whose effects draw something, `LayerStyle.drawsEffects`, takes Fill in the style shader, which draws the
+[effects on the content](#effects-on-the-composite). An effect can be on and draw nothing: Stroke Emboss needs an enabled Stroke, and Pattern Overlay its
+pattern. Rendering, `Layer.fillIsNotOpacity` and `Layer.activeKnockout` all ask that property. CMYK documents multiply
+Fill into Opacity in every blend mode.
+
+### Knockout
+
+`Layer.knockout` lets a layer cut through what lies below it. There is no control for it. It arrives in PSD files. Within the
+layer's shape, its coverage times mask and opacity, the stack below is replaced by a deeper backdrop, and the layer's
+color blends with that backdrop using its Fill. At 0% Fill only the deeper backdrop shows.
+
+- `shallow` shows what is below the nearest group, or acts like `deep` outside a group.
+- `deep` shows the Background, which is the bottom layer of the document when it holds pixels and its position is locked, or
+  transparency without one.
+- A group drawn on its own plane ends both. Knockouts can reach below a Pass Through group only at full Fill,
+  without an artboard, effects that draw something, a knockout of its own or a visible clipped layer above it.
+- A group can cut too, with its composited children as the shape. A Pass Through group that cuts composites like a Normal one.
+- Adjustments, artboards and layers whose effects draw something ignore it, `Layer.activeKnockout`. So do clipped layers,
+  including everything inside a clipped Pass Through group, which still passes through if it has a knockout. A clipping base cuts with the colors of its whole chain. CMYK
+  documents refuse a knockout.
+
+[`BlendMath.knockOut`](../../Sources/ChromaCore/Blending/BlendMath.swift) is the reference and `chroma_composite_knockout`
+the kernel. `CompositePass` keeps a copy of the backdrop under a Pass Through group only when a direct child cuts to it.
+The Background is drawn as its own texture only when a visible layer reaches it, `Layer.revealsBackground`. A composite of
+some layers, as for Merge Down, still exposes a Background that isn't among them, `RenderLayer.isOnlyExposed`. The cached layer
+signatures record which layer is exposed, so locking or unlocking the Background redraws the canvas and previews. They also
+record `GroupContent.showsOnlyItself`, `isMeasuredClipped` and `Layer.measuredStack`, which only an `inputOfAdjustment` document sets, so that
+`HistogramReader` tells two inputs apart.
+Merging layers with a knockout that reaches below them can change the picture, because the merged pixels can't cut into
+layers outside the merge.
 
 ### Gradient Fill layers
 
@@ -190,6 +264,18 @@ Pattern Overlay samples its tile in the CPU composite. Effects with geometric ma
 fraction of the reference width and height. With layer alignment enabled, the reference is the canvas
 intersected with enabled finite mask bounds. A mask with nonzero outside coverage does not restrict
 the reference. A missing or empty intersection uses the canvas.
+
+`Gradient.color(at:)` and `lut` use the same segment sampler. Classic interpolates encoded components,
+Linear uses linear-light sRGB and Perceptual uses OKLab. Smooth uses an empirical two-stop curve in
+OKLab independent of the smoothness setting. It approximates more complex ramps.
+
+For the other methods the sampler first remaps the position so the segment midpoint maps to 0.5.
+It evaluates a cubic Hermite spline in the interpolation space, with straight alpha as a fourth
+channel. Each stop's tangent is half the difference between the next and previous stop values,
+repeating the first and last values at the boundaries. Stop spacing affects the position only.
+For linear result L, Hermite result H and smoothness fraction s, the sampler clamps each channel
+of L + s(H − L) between its two segment endpoints. Default native ramps use encoded components
+with no smoothing. The 256-entry lookup table can soften abrupt steps.
 
 The fill, Gradient Overlay and gradient strokes share the Metal gradient coordinate and Float32 lookup
 functions in `LayerStyleShaders`. Reduced display cells sample in document coordinates, and partial
@@ -199,6 +285,26 @@ data. Their inputs are the fill settings, alignment, layer ID and display grid. 
 the raw tiles through the normal layer path, so a sibling stroke and a mask edit that leaves alignment
 unchanged reuse the source. The CPU composite and explicit raster bakes sample the same Float32 table.
 
+Linear gradients created in Chroma span the projection of the whole frame. A linear Gradient Fill
+or Gradient Overlay imported from PSD uses a line through the center ending at the first pair of
+edges it meets. At unit scale, `GradientFill.pixelGeometry` floors each endpoint to a pixel index
+and uses their midpoint, which can fall between pixel centers. At other scales, it truncates each
+scaled half-axis component toward zero about the center pixel. The CPU and Metal use the same
+half-axis and midpoint. A transform maps both, switching to a continuous native line if the
+transformed endpoints cannot be represented on the pixel grid.
+
+For nonlinear fills and effects, `GradientFill.pixelGeometry` projects the direction from the frame
+center to the first edge. At unit scale it floors the endpoint and center separately. At other
+scales it truncates each scaled component toward zero. A zero-length result uses the continuous
+vector. The center sample is at pixel index floor(size / 2), plus the fill displacement.
+Radial uses distance divided by axis length. Reflected uses the absolute projection, and diamond
+sums the absolute projections along the axis and its perpendicular. Angle uses one clockwise
+turn from the axis. Scale changes the axis but never the turn count. A transform maps
+the center pixel and resolved axis into the destination frame and chooses the nearest pixel
+displacement. The fill keeps its drawing convention through later edits.
+A gradient Stroke expands the frame on each side by the outside portion of its width, rounded
+up to a whole pixel with a minimum of one. It samples from the central pixel of that frame.
+
 ### Pattern Fill and Pattern Overlay
 
 [`PatternFill`](../../Sources/ChromaCore/Model/PatternFill.swift) repeats a shared pixel tile
@@ -206,15 +312,86 @@ from a document-space origin. It retains its authored scale and angle and compos
 with them, including nonuniform resizing and reflection. Linking makes layer moves and affine
 transforms carry the pattern origin with the layer. Canvas edits carry linked and unlinked periods alike.
 
-CPU and Metal sample associated color from the same periodic pyramid. The base level preserves native
-sample precision at aligned 100% scale. Area-reduced levels and wrapped bilinear taps handle
-minification without dark borders at the repeat. `LayerStyleCache` retains the raw visible fill tiles
+CPU and Metal read associated color from the same buffers, and a tile aligned at 100% keeps its native
+samples. [`PatternFillGrid`](../../Sources/ChromaCore/Model/PatternFillGrid.swift) decides how any other
+placement lands on document pixels:
+
+- **Scale.** A scale of 50% or less starts from the repeated tile averaged 2 × 2 from its origin until the
+  scale that remains is above 50%. An odd side keeps its length and spans two repeats.
+- **Upright tiles** blend neighboring texels, wrapping at the repeat, at pixel index / remaining scale.
+  There is no half-pixel offset, so the origin's own pixel shows the first texel unchanged. When no scale
+  remains, the origin rounds to a whole pixel.
+- **Turned tiles** are resized once to a whole pixel size with a cubic, first rows and then columns. The rest
+  of the angle after quarter turns, at most 45°, uses a cubic with 1/128-texel phases along the rows and then
+  the columns. Neither step reads across the repeat.
+- **Placement.** Each turned copy starts on a whole pixel. The copy whose ideal area holds a pixel's top
+  left corner draws it. Origins round up from the ideal lattice except for the row of an oblique enlargement,
+  which rounds down.
+- **Oblique enlargement.** The lattice uses the rounded dimensions. The intermediate resize instead takes
+  the whole columns and includes the last row, even on an integral height. The two cubic passes account for
+  the end of the projected edge and the rise of one column. An edge row repeats its horizontal samples
+  unchanged when the vertical pass needs pixels beyond that edge.
+- **The far edge.** On a quarter turn a copy keeps its first texel at its origin, with one exception on one axis.
+  At 90° and 180° the far row of a copy also covers its first row, and at −90° its far column covers its first
+  column. That takes a resize that changed the length of this side, and a new length of at least 16 pixels.
+
+The rule reproduces pictures that other software stored in PSD files. Few files cover some of its parts:
+
+| Part | What the files show |
+| --- | --- |
+| Reducing a turned tile | Two scales, 75% and 80%. The line between them is fixed by those two points alone. Below 75% the kernel runs to the plain average at 50%, and above 80% to the unchanged texel at 100%. No file shows those ranges. They are chosen so that the scale slider doesn't jump at either end. |
+| Enlarging a turned tile | 150% and 200% on quarter turns. At other angles the sizing and phase rule is inferred from 946 × 946 tiles at 150% and 30°, with and without a phase, and 363% and −30.85°. Other sizes and angles remain unverified against stored pictures. |
+| Angles | 30°, −30.85° and quarter turns. Other angles, among them 45°, where the tile moves to the next quarter turn, follow the same steps unchecked. |
+| The far edge of a copy | Sides of 16, 30, 60 and 80 pixels, each at one scale and one turn, and all with a changed length. Shorter sides and sides that keep their length, as at 99% and 101%, are not in any file. They keep every texel. One column of the 16-pixel copy differs from the rule. |
+| Tiles | Even sides for turned tiles, and opaque 8-bit color. |
+
+An upright tile and a turned one use different filters, and a level is dropped right above 50%. The files show both
+sides of these two steps, so the picture changes visibly there. The same goes for 100% and an enlargement at other
+angles than quarter turns.
+
+Whole choices must not hang on rounding, since transforms and other files return 45° as 44.99999999999999°. The
+grid therefore counts scales in 1/1,024,000,000 and angles in 0.00001°, and it compares whole numbers from there on.
+Percentages with four decimals and ratios such as 513/1024 are whole steps, so the last bit of a resize doesn't decide.
+Half a step moves a repeat by less than 0.03 pixels across 300,000. The size and spacing of a turned tile take the exact scale
+instead, since a rounded one can lose a pixel on a long side. Both count in 2⁻²⁶ pixels, and halves round up
+for the lattice.
+
+Stored values stay as they were authored. There is no tolerance around limits, so 49.9996% and 50% are different
+scales. Any turn off a quarter, however small, can move a copy to the next pixel.
+
+Moving a canvas by whole pixels, flipping it or turning it by a quarter moves the pixels that are already there. Those
+edits only change the frame that pixels are counted in, which is read from the signs and the order of the basis. The
+rest of the angle keeps every bit. They round the stored origin to 2⁻³² pixels, so that they add up exactly. Every other
+transform keeps the origin as computed, because a later enlargement would magnify what it loses. Only the choice of
+texels counts origins in 2⁻²⁰ pixels. Ties are settled in the frame the pattern was authored in. That frame takes the
+quarter turns nearest to a free transform.
+
+Opaque byte tiles round to whole codes after every averaging and cubic pass. Other tiles only clamp the
+cubic's overshoot, and Float32 color stays unclamped. `PatternFillTurn` holds the angle in fixed point, so
+both sides choose the same copy, texels and phases. A tile that a turned enlargement would grow beyond
+2²⁰ texels is read through a table of weights instead of being stored. Transforms can ask for far larger tiles
+than the panels. If the sides of a resized tile add up to 2¹⁸ pixels or more, it is sampled smoothly. Turned and
+enlarged patterns have Metal kernels of their own, since their code slows down every other pattern in a shared
+one.
+
+Skewed or stretched tiles and placements whose `usesPixelGrid` is missing use a
+periodic pyramid instead. Its area-reduced levels and wrapped bilinear taps
+sample at pixel centers and handle minification without dark borders at the repeat.
+
+A display cell that covers several document pixels averages those pixels of the full view, for smooth placements too.
+A cell at the right or bottom edge averages only its pixels on the canvas.
+Smooth levels alone would lose bands that whole pixels form, such as those of a fine checker at 51%. A cell of
+up to 8 × 8 pixels counts each one. A larger cell counts 64 that are spread over it with a fixed jitter, so it is an
+estimate. Smooth tiles read a level that covers the share of each sample. Only placements whose `usesPixelGrid` is
+missing keep one smooth sample per cell, at the level of the whole cell.
+
+`LayerStyleCache` retains the raw visible fill tiles
 and bounds GPU lookup buffers independently of the canvas size. Both Metal queues dispatch the fill
 kernel through `CompositePass`, then apply the ordinary layer masks, opacity, blending, effects, and clipping.
 
-Pattern Overlay samples the same periodic pyramid inside the layer-style composite, below the other
+Pattern Overlay samples the same way inside the layer-style composite, below the other
 effects there. Its alpha and opacity weight the pattern paint, and the layer's
-coverage clips the result. Fill opacity only fades the underlying content. Overlay phase is relative
+coverage clips the result. Fill leaves the overlay alone. Overlay phase is relative
 to a style tile in Metal and is derived from the document origin in Double. The overlay shares the
 fill buffer cache and doesn't allocate an overlay-sized raster or a style mask slice.
 
@@ -248,6 +425,90 @@ styled layer's opacity, Fill and blend mode apply after lookup. Inside a styled 
 properties on children affect the group's cached pixels. A group’s aligned gradient omits children
 with zero effective opacity. At zero Fill, a child with visible effects still contributes its bounds.
 A skipped clipping base also excludes its clips.
+
+#### Effects on the composite
+
+An effect blends with the layer as it looks on its backdrop, and neither the layer's blend mode nor its Fill applies to the
+effect. Inside the shape, the content meets the backdrop in the layer's mode with its [Fill](#fill), and each effect blends with
+that in its own mode. Outside it, shadows, glows and the outer parts of a bevel or stroke blend with the backdrop. A shadow
+that the layer doesn't knock out also lies under the content. The two parts are weighted by the shape's coverage, and the
+result is mixed into the backdrop by the layer's opacity and mask. A Multiply layer with a Linear Dodge overlay therefore
+multiplies first and adds afterwards. Two settings of a layer, its [blending groups](#blending-groups), move clipped layers and some
+effects across that line.
+
+`chroma_style_finish` and the `chroma_style_…pattern_finish` kernels, one for each way of reading a pattern, draw that, with the mask and the backdrop of a
+[reduced Pass Through group](#fill) bound, and `CompositePass` puts their output in place of the backdrop. In Normal the picture
+is the same when the layer's appearance is drawn on its own and blended once, unless reduced Fill leaves backdrop in what an
+effect with a blend mode sees or an effect uses a mode whose opacity scales the blend itself (`LayerStyle.scalesEffectOpacity`).
+In Color Burn, Linear Burn, Color Dodge, Linear Dodge, Vivid Light, Linear Light, Hard Mix and Difference, an effect's opacity
+and coverage scale the color inside the blend (`BlendMath.compositeEffect`, `chroma_effect_composite`) when `usesCoverageDrawing`
+is set, while styles without it keep linear fading. Other Normal layers use `chroma_style_composite`, which needs neither texture.
+`Layer.drawsEffectsOnComposite` decides for `CompositePass` and `CPUComposite`, which does the same for Pattern and Gradient Overlay. With
+default blending groups, the decision is no for Dissolve, which scatters the whole appearance, and for styles without `usesCoverageDrawing`, so documents
+from earlier versions keep an appearance blended with the layer's mode. Rasterizing the effects of such a layer can change
+the picture, because its pixels only blend as a whole.
+
+#### Blending groups
+
+`Layer.blendsClippedLayersAsGroup` and `Layer.blendsInteriorEffectsAsGroup` say what a layer's blend mode and Fill apply to besides
+its own content. They are independent. Layer Style's Blending Options sets them, and PSD files carry them. The first is on by default
+and the second off. Interior effects are the three overlays, Satin and Inner Glow. Both also count for groups, Pass Through groups and
+artboards. On a Pass Through group or a Normal layer at 100% Fill, only the last row of the table can look different.
+
+| Clipped layers | Interior effects | Order inside the shape |
+| --- | --- | --- |
+| On | Off | Content and clipped layers meet the backdrop with the mode and Fill, then all effects |
+| Off | Off | Content meets the backdrop, then the clipped layers, then all effects |
+| On | On | Content, clipped layers and interior effects meet the backdrop, then the other effects |
+| Off | On | Content and interior effects meet the backdrop, then the clipped layers, then the other effects |
+
+Inner Shadow, Bevel & Emboss and Stroke always lie above clipped layers. The base's coverage, mask and opacity weight the finished colors in
+every row. A clipped layer that blends on its own therefore shows at 0% Fill of its base.
+
+PSD and PSB can turn off `Layer.transparencyShapesLayer`. Then the paint's alpha scales Fill before blending, including in modes
+such as Color Burn. Clips blended as a group still supply colors for that paint. Clips that blend independently and effects
+instead take their shape from the canvas and the masks, even beyond the painted pixels. Layer opacity still weights the result.
+For this setting alone, `LayerStyleCache.Geometry` keeps the paint separately so that its alpha survives the construction of
+the effect shape. A cached PSD shape with a transparent gradient (`Layer.effectShapeMask`) and a current-drawing live Gradient Fill
+with transparent stops use the same separated-paint path (`Layer.masksShapeEffects`), so strokes and other effects follow the
+shape and masks instead of fading with the gradient; cached pixels unclip their baked vector edge before blending so antialiased
+edges are not cut twice.
+
+`Layer.separatesClippedLayers` is false where turning the first setting off changes nothing, as on a Normal base at 100% Fill
+without grouped effects and with Transparency Shapes Layer on. `CompositePass` then draws the chain as usual. Otherwise `drawStackColors` draws the opaque colors that
+the base has on the backdrop into a texture, the clipped layers blend into that, and `chroma_composite_stack` or the style
+kernels put the result in place of the backdrop. A clipped adjustment gets those colors as its input too. `inputOfAdjustment`
+sets `Layer.measuredStack` on the base, which puts the colors in place of everything below it with the coverage of its content.
+A Pass Through base also keeps its backdrop for its children's blend modes. When its clips blend as a group, a clipped
+adjustment measures their colors before the base's Fill.
+A clipped Pass Through group with reduced Fill gets the stack's colors at their own opacity. An ordinary base under a clipped
+group is measured in the same way, so that places where the group's content leaves nothing don't count as black.
+The base stays where it is and keeps its Fill, opacity, masks and knockout, because each of them can decide which colors those are.
+`CPUComposite` follows the same table. Layer signatures record both
+settings.
+
+Merging resets both unless [Merge Down keeps the base’s effects or mode](editing.md#pending-state-and-the-command-boundary).
+Rasterizing the effects resets the second. Merge Down bakes a base that separates its clipped layers with
+all of them. With such a base anywhere in the merge, also in its groups, it refuses if anything may show below the merge or below any group around it
+(`Document.basesLosingTheirBackdrop`). Its reason names one of those bases and counts the others that would still be in the way with that one changed. Only hidden layers, layers at 0% opacity, pixel layers without pixels, groups of those and artboards without
+a fill may lie there. A visible knockout above a merge at the top level counts too, because it can show a Background that is part of the merge.
+The rule doesn't work out which modes, knockouts or isolated groups in between would keep the colors apart, so it also refuses merges
+that would keep the picture. Merges without such a base don't depend on it. CMYK documents refuse such a base, also while
+its clipped layers are hidden, and drop both settings on every other layer.
+
+#### Effect geometry
+
+Stroke, Spread and Choke measure the distance to each candidate boundary plus the uncovered
+fraction outside (or the covered fraction inside), keeping the minimum. No candidate a pixel
+or more beyond the nearest center can win. A fractional center already gives its own coverage.
+Bevel and precise glow share the search and use the binary silhouette in a second channel.
+Shadows and softer glows use separable triangular weights
+proportional to max(0, 1 − distance / radius) over the residual radius. Softer glow divides
+the edge response by Range before applying the contour. Precise glow scales the distance response
+by 0.5 / Range and clamps it to one. A shadow that the layer knocks out
+and the Outer Glow lie only in the part of a pixel outside the shape, under the outer parts of a bevel or stroke, whatever
+the Fill. Styles without the coverage drawing flag retain the
+binary silhouette, Gaussian weights and power curve, and let the whole layer cover such a shadow once more.
 
 During a mask stroke, a small damaged region shares one source halo across effect tiles. If it can render directly
 without a backdrop checkpoint, it also shares that halo across viewport chunks. The separable blur
@@ -413,7 +674,7 @@ RGB-backed precise readback and export render in chunks, including the halo each
 | Consumer | Entry point and result |
 | --- | --- |
 | Navigator, histogram or panel preview | [`Compositor.panelPreview`](../../Sources/ChromaRender/Compositor/DisplayOverview.swift) reads a coarse overview on a background executor. For RGB-backed documents it returns working and presentation samples, with a histogram of the working samples. For native CMYK, all three results come from the linear Display P3 proof. |
-| Histogram of the image going into an adjustment | [`HistogramReader.read`](../../Sources/ChromaRender/Compositor/DisplayOverview.swift) reads the same coarse working samples as `panelPreview`, with its own caches, for a document that isn't on screen. `Document.inputOfAdjustment` in [`AdjustmentInput.swift`](../../Sources/ChromaCore/Adjustments/AdjustmentInput.swift) builds that document following the compositor's clipping and group rules. A change to those rules changes both. |
+| Histogram of the image going into an adjustment | [`HistogramReader.read`](../../Sources/ChromaRender/Compositor/DisplayOverview.swift) reads the same coarse working samples as `panelPreview`, with its own caches, for a document that isn't on screen. `Document.inputOfAdjustment` in [`AdjustmentInput.swift`](../../Sources/ChromaCore/Adjustments/AdjustmentInput.swift) builds that document following the compositor's clipping and group rules. A change to those rules changes both. The artboards around the adjustment crop it, and masks on the groups around it don't. |
 | Tool sampling a rectangle | [`Compositor.sample`](../../Sources/ChromaRender/Compositor/Compositor+Readback.swift) returns a full-resolution working `PixelBuffer` clipped to document bounds. For native CMYK it returns the display proof. Use [`Document.mergedInks`](../../Sources/ChromaCore/CMYK/CMYKCompositeSample.swift) for process values. |
 | Eyedropper and Color Samplers | [`Compositor.samplePrecise`](../../Sources/ChromaRender/Compositor/Compositor+Readback.swift) returns a clipped rectangle of associated samples. Exact 16-bit and Float32 RGB-backed documents composite into a Float32 target. Other documents read through `sample`. `meanCompositeColor` averages in Double before unassociating. |
 | Foreground analysis | [`Compositor.foregroundAnalysisImage`](../../Sources/ChromaRender/Compositor/Compositor+Preview.swift) composites a bounded region. Managed conversion writes half-float and CoreGraphics produces an 8-bit sRGB image for analysis. Use `samplePrecise` for RGB-backed numeric sampling. The CMYK path returns the aligned display-grid rectangle so the mask lands on the same pixels. |
@@ -521,12 +782,42 @@ covers the canvas and the stored rectangle. Only changed coverage extends storag
 output leaves the mask revision and storage intact. Byte masks use half-float passes. Word masks
 use Float32 passes or native sample gathers. Both use the same large-source planning for filters.
 
+Brightness/Contrast follows [`BrightnessContrastCurve`](../../Sources/ChromaCore/Adjustments/BrightnessContrastCurve.swift).
+Brightness multiplies dark tones by a factor that doubles every 110.5 steps and bends into a shoulder above an output of 58%, so black
+and white stay in place. A negative amount is the inverse curve. Contrast then subtracts `0.000975 × amount × sin(2πy)`, which
+leaves black, the middle and white alone. The constants are fitted to the tone curves of four measured layers and one
+published table, and stay within 3.1 of 255 codes of them, 1 on average. Metal reads the curve from a table of 1,025 entries, or 4,097 for
+negative Brightness, which is steep next to white, or evaluates it in the shader for 32-bit. `BrightnessContrastTables` keeps
+the last 64 tables for all passes, so a redraw builds one only for settings that changed. Use Legacy scales and offsets tones instead, so
+it can lift black or lower white. With `usesEarlierFormula` Brightness is a midtone exposure curve and a negative Contrast fades every tone
+toward middle gray.
+
 Hue/Saturation weights each edited range by the pixel's original hue. The two outer angles define
 linear fades into and out of the inner angles, including across 0°. The CPU and Metal evaluators
-add weighted shifts to the Master shifts, skipping range weights for neutral pixels. Colorize and
-Master-only settings use a single parameter row. Other settings add two rows per active range.
+add up the weighted shifts, skipping them for neutral pixels. Lightness comes first. A range's Lightness, limited to
+±100, moves every channel toward the color's own largest channel, or its smallest when negative, so a dark color never gets
+brighter than its brightest channel. Master Lightness then mixes in white or black. The summed hue and saturation shifts
+turn and scale the result. A positive saturation shift `a` divides the saturation by `1 − a`, up to full strength, and a
+negative one multiplies it by `1 + a`. Colorize replaces hue and saturation and applies Lightness to the
+average of the largest and smallest channels (HSL lightness). The earlier Colorize formula starts from luma.
+Colorize and Master-only settings use a single parameter row. Other settings add two rows per active range.
+For Hue/Saturation, `usesEarlierFormula` selects separate shader operations that apply the summed Lightness to the L of HSL after the other shifts and multiply Saturation in both directions.
 The ranged shader uses precise division for hue and fade weights to keep narrow fades aligned
 with the CPU evaluator.
+
+Vibrance uses an approximation fitted to RGB patches with Vibrance alone and with positive and negative
+Saturation. It works in light using a 2.2 power. Positive Vibrance increases the channel differences around
+a value between the brightest channel and luma. The ratio of the darkest to brightest channel tapers that
+increase near full saturation, and red above green reduces it further. Saturation expands or contracts the
+channels around luma. Negative Vibrance first reduces HSL saturation, as it does in the earlier formula.
+With `usesEarlierFormula` both controls work entirely in HSL.
+
+Selective Color changes a channel by `(−1 − a) × k − a`, where `a` is the amount of its ink and `k` the amount of Black.
+Relative multiplies that by `1 − c` for the channel's value `c`. The change is limited to what keeps the channel between 0 and 1
+and weighted by how much the pixel belongs to the color range. With `usesEarlierFormula` it is `(1 − a) × (1 − k) − 1`.
+
+Only layers from [files that were drawn that way](files.md#adjustment-formulas) have `usesEarlierFormula`, and their editor
+shows a switch for it.
 
 [FilterDialog](../../Sources/ChromaUI/Dialogs/FilterDialogs.swift) passes the session engine to
 [`LayerPreview`](../../Sources/ChromaUI/Dialogs/DialogChrome.swift). It debounces slider changes, applies each edit from the
@@ -554,7 +845,7 @@ A missing, stale or unusable bundle falls back to runtime compilation of the ass
 
 For a shader change run the render suite and the affected integration presentation tests on the default
 backend, then force the classic queue. The parity suite exercises Metal 4 on capable hardware.
-See [Metal4ParityTests.swift](../../Tests/ChromaRenderTests/Metal4ParityTests.swift) and [CanvasPresentationTests.swift](../../Tests/ChromaIntegrationTests/CanvasPresentationTests.swift).
+See [Metal4ParityTests.swift](../../Tests/ChromaRenderTests/Metal4ParityTests.swift) and [CanvasPresentationTests.swift](../../Tests/ChromaPaintingTests/CanvasPresentationTests.swift).
 
 ```sh
 swift test --filter ChromaRenderTests
@@ -566,9 +857,21 @@ CHROMA_METAL_BACKEND=legacy swift test --filter CanvasPresentationTests
 ## Display pacing and power
 
 [`CanvasRenderer.presentationTick`](../../Sources/ChromaRender/Canvas/CanvasRenderer.swift) pauses the display link while waiting for preparation
-or completion and when no frame, viewport settling or overlay work remains. The completion path can
-present a ready small edit immediately. `setWindowVisible` suspends hidden or detached canvases.
+or completion and when no frame, viewport settling or overlay work remains. On a settled viewport the
+completion path can present small edits and ready brush batches immediately. Large brush batches keep
+the normal compositing and refinement rules. `setWindowVisible` suspends hidden or detached canvases.
 `updateAnimationState` gives ants their own cadence and observes reduced motion.
+
+The opt-in `CHROMA_PAINT_OVERLAP=1` experiment changes when a backlogged stroke takes its next
+snapshot. After two consecutive submissions leave paint queued, the renderer compares the age
+of the newest input with the time it took to prepare the previous paint frame. If the edit is
+fresher than that, preparation starts immediately. Otherwise a small update on a settled,
+full-detail canvas can request one drawable on a separate serial queue. The next edit or
+the drawable's arrival starts preparation, whichever happens first. The main actor owns the request
+through preparation and any previous GPU completion. Only the submission worker waits for its result.
+Changes to visibility, display encoding, size or viewport discard the request. A failed acquisition
+uses the ordinary redraw retry. First paint after idle, selections, transforms and reduced quality
+keep the default scheduling. The experiment uses the same damage, compositor and two synchronized buffers.
 
 [`CanvasRenderer.updatePowerPolicy`](../../Sources/ChromaRender/Canvas/CanvasRenderer.swift) selects reduced quality under Low Power Mode or
 serious/critical thermal pressure. The policy affects viewport refinement and ants cadence. The
@@ -579,9 +882,14 @@ serious/critical thermal pressure. The policy affects viewport refinement and an
 | Test file | What it catches |
 | --- | --- |
 | [ProfilePresentationTests.swift](../../Tests/ChromaRenderTests/ProfilePresentationTests.swift) | Renders the canvas shader offscreen and compares managed output or CoreGraphics-tagged samples to the Double evaluator on ramps and patches, accounting for half-float rounding. Run it on both display backends when changing the plan, alpha binding or profile gate. |
-| [CanvasPresentationTests.swift](../../Tests/ChromaIntegrationTests/CanvasPresentationTests.swift) | Checks color-space tags, Float32 exposure and stored samples, EDR across visibility and depth changes, and presentation after resize and pan. |
+| [CanvasPresentationTests.swift](../../Tests/ChromaPaintingTests/CanvasPresentationTests.swift) | Checks color-space tags, Float32 exposure and stored samples, EDR across visibility and depth changes, and presentation after resize and pan. |
+| [CanvasPaintSchedulingTests.swift](../../Tests/ChromaRenderTests/CanvasPaintSchedulingTests.swift) | Holds a drawable request open while edits arrive and checks the presented input sequence, stopped input, retry and window hiding. |
 | [LODCompositeTests.swift](../../Tests/ChromaRenderTests/LODCompositeTests.swift) | `lodBoxCrossesTileBoundariesAndPremultiplies` checks neighbor dependencies and alpha at coarse levels. |
-| [AdjustmentInputTests.swift](../../Tests/ChromaRenderTests/AdjustmentInputTests.swift) | `inputOfAdjustment` differing from what the compositor gives the adjustment, across groups, clipping and masks. |
+| [AdjustmentInputTests.swift](../../Tests/ChromaRenderTests/AdjustmentInputTests.swift), [AdjustmentInputTableTests.swift](../../Tests/ChromaRenderTests/AdjustmentInputTableTests.swift) | `inputOfAdjustment` differing from what the compositor gives the adjustment, across groups, clipping, knockouts, effects, artboards, Fill and masks. The table reads the compositor's side off its pictures and holds `CPUComposite` to it too. `histogramReaderTellsInputsApart` catches a cached histogram for a changed input. |
+| [EffectBlendingTests.swift](../../Tests/ChromaRenderTests/EffectBlendingTests.swift) | An effect taking on its layer's blend mode or Fill, in every mode and depth, at soft edges, under masks and in groups. A document from an earlier version changing its look, `CPUComposite` differing from Metal, and an edit leaving old pixels behind |
+| [ClippingBlendingTests.swift](../../Tests/ChromaRenderTests/ClippingBlendingTests.swift) | Clipped layers or interior effects joining the wrong side of the [blending groups](#blending-groups) table, in every mode and depth, at soft edges, under masks, in groups and with knockouts. An adjustment measured on other colors than it gets, `CPUComposite` differing from Metal, and a changed setting leaving old pixels behind |
+| [RandomStackTests.swift](../../Tests/ChromaDocumentTests/RandomStackTests.swift) | Random stacks with every blend mode, reduced Fill and opacity, knockouts, groups and artboards: Merge Down changing the picture where a base separates its clipped layers, and `inputOfAdjustment` differing between Metal and `CPUComposite` in color, alpha or pixel count. Raise `seeds` for a longer search. |
+| [TrimKnockoutTests.swift](../../Tests/ChromaDocumentTests/TrimKnockoutTests.swift) | Trim cropping away what the canvas shows, where `CPUComposite` and Metal disagree on which groups are isolated. Also after reopening the file. |
 | [LayerStyleIncrementalTests.swift](../../Tests/ChromaRenderTests/LayerStyleIncrementalTests.swift) | `layerStyleTileEditsMatchFullDisplayAndMipmaps` compares edits against a fresh styled image. |
 | [Metal4ParityTests.swift](../../Tests/ChromaRenderTests/Metal4ParityTests.swift) | `metal4ViewportMatchesLegacyBytes` and `queueResidencyRetainsAnEvictedTextureThroughSubmission` check backend agreement and lifetime. |
 | [CMYKCanvasTests.swift](../../Tests/ChromaRenderTests/CMYKCanvasTests.swift) | `fallbackPopulatesLinearP3Cache` and `cancelledDisplayBatchCannotPublishUnwrittenTiles` guard transform fallback and cache admission. |

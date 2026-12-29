@@ -16,8 +16,8 @@ struct DocumentItems<Content: View>: View {
 
 extension View {
     /// A menu item that is disabled for a reason, which is its help tag.
-    func disabledMenuItem(because reason: String?) -> some View {
-        disabled(reason != nil).help(reason ?? "")
+    func disabledMenuItem(because reason: String?, help: String = "") -> some View {
+        disabled(reason != nil).help(reason ?? help)
     }
 
     /// For an item in a menu that has its own help tag, even an empty one. SwiftUI takes the outermost tag off each item of

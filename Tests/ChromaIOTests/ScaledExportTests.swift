@@ -42,16 +42,23 @@ import UniformTypeIdentifiers
         }
     }
 
-    @Test func legacyGrayPNGTagsGray() throws {
+    @Test(arguments: [WorkingColorProfile.Origin.assigned, .assumed])
+    func legacyGrayPNGTagsGray(origin: WorkingColorProfile.Origin) throws {
         let source = Rows(width: 8, height: 8) { _, _ in SIMD4(0.5, 0.5, 0.5, 1) }
-        var document = Document(size: source.size, workingProfile: .displayP3)
+        var document = Document(size: source.size, workingProfile: .system(.displayP3, origin: origin))
         document.colorMode = .grayscale
         document.bitDepth = .thirtyTwo
 
         try withIOTestDirectory { directory in
             let url = directory.appendingPathComponent("gray.png")
             try DocumentIO.export(document: document, composite: source, format: .png, options: .init(), to: url)
-            #expect(try RasterICC.read(Data(contentsOf: url), container: .png) == WorkingColorProfile.genericGray().bytes)
+            let bytes = try #require(try RasterICC.read(Data(contentsOf: url), container: .png))
+            if origin == .assumed {
+                #expect(bytes == WorkingColorProfile.genericGray().bytes)
+            } else {
+                let profile = try WorkingColorProfile(bytes: bytes, origin: .embedded)
+                #expect(profile.icc.toneCurves["kTRC"] == document.colorProfile.icc.toneCurves["rTRC"])
+            }
             #expect(try DocumentIO.read(from: url).colorMode == .grayscale)
         }
     }

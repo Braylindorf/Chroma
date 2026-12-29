@@ -27,6 +27,8 @@ package final class CropTool: Tool, SnapFeedbackProviding {
         var canvas: IntSize
     }
 
+    private typealias Job = CropJob<Document, CGAffineTransform>
+    private var job: Job?
     private var frame: Frame?
     /// Canvas size the pending frame was drawn on. A canvas size change, rotation, crop or undo to another
     /// size makes the frame meaningless; it is dropped instead of cropping the new canvas with old coordinates.
@@ -45,7 +47,7 @@ package final class CropTool: Tool, SnapFeedbackProviding {
     }
     package let controls = Controls()
 
-    package var hasPendingState: Bool { frame != nil || drag != nil || controls.straightening }
+    package var hasPendingState: Bool { job != nil || frame != nil || drag != nil || controls.straightening }
     package func cursor(_ ctx: any ToolContext) -> ToolCursor { .crosshair }
 
     package func activate(_ ctx: any ToolContext) {
@@ -68,14 +70,14 @@ package final class CropTool: Tool, SnapFeedbackProviding {
     }
 
     package func toggleStraightening(_ ctx: any ToolContext) {
-        guard canRotate(ctx) else { return }
+        guard job == nil, canRotate(ctx) else { return }
         if controls.straightening { endStraightening(ctx); return }
         controls.straightening = true
         ctx.invalidateOverlay()
     }
 
     package func setAngle(_ degrees: Double, _ ctx: any ToolContext) {
-        guard degrees.isFinite, degrees != controls.angle, canRotate(ctx) else { return }
+        guard job == nil, degrees.isFinite, degrees != controls.angle, canRotate(ctx) else { return }
         endStraightening(ctx)
         dropStaleFrame(ctx)
         var current = displayedFrame(ctx)
@@ -101,6 +103,7 @@ package final class CropTool: Tool, SnapFeedbackProviding {
     }
 
     package func mouseDown(_ e: ToolEvent, _ ctx: any ToolContext) {
+        guard job == nil else { return }
         dropStaleFrame(ctx)
         if controls.straightening {
             guard canRotate(ctx) else { endStraightening(ctx); return }
@@ -232,7 +235,7 @@ package final class CropTool: Tool, SnapFeedbackProviding {
 
     package func keyDown(_ key: ToolKey, modifiers: ToolModifiers, _ ctx: any ToolContext) -> Bool {
         switch key {
-        case .return: commitPending(ctx)
+        case .return: startCrop(ctx, allowingDeferredCommit: true)
         case .escape:
             if controls.straightening { endStraightening(ctx) } else { cancelPending(ctx) }
         default: return false
@@ -241,6 +244,14 @@ package final class CropTool: Tool, SnapFeedbackProviding {
     }
 
     package func commitPending(_ ctx: any ToolContext) {
+        if job != nil { finishSubmittedCrop(ctx) }
+        else { startCrop(ctx, allowingDeferredCommit: false) }
+    }
+
+    private func startCrop(_ ctx: any ToolContext, allowingDeferredCommit: Bool) {
+        guard job == nil else { return }
+        ctx.finishReleasedPaint()
+        SelectionTools.finishMatches(in: ctx)
         dropStaleFrame(ctx)
         let frame = displayedFrame(ctx)
         let doc = ctx.document
@@ -274,29 +285,66 @@ package final class CropTool: Tool, SnapFeedbackProviding {
                            y: Int((center.y - Double(height) / 2).rounded()), width: width, height: height)
         }
         do {
-            let result = try ImageOps.commitCrop(doc, rotation: geometry, rect: rect, samplingRect: samplingRect,
-                                                 aspect: frame.size.width / frame.size.height, output: options.cropOutput,
-                                                 deletePixels: options.deleteCroppedPixels, interpolation: options.interpolation)
-            reset()
-            if let (document, transform) = result {
-                ctx.document = document
-                ctx.viewport.center = ctx.viewport.center.applying(transform)
-                ctx.commit(id.displayName)
-                ctx.invalidate(nil)
+            guard let plan = try ImageOps.prepareCrop(doc, rotation: geometry, rect: rect, samplingRect: samplingRect,
+                                                      aspect: frame.size.width / frame.size.height, output: options.cropOutput,
+                                                      deletePixels: options.deleteCroppedPixels, interpolation: options.interpolation)
+            else {
+                reset()
+                ctx.invalidateOverlay()
+                return
+            }
+            if allowingDeferredCommit && (doc.size.area > 512 * 512 || plan.size.area > 512 * 512
+                                          || doc.layerTree.prefix(12).count(where: { _ in true }) == 12) {
+                reset()
+                job = Job(in: ctx, mapping: plan.transform, operation: plan.apply) { [weak self, weak ctx] job in
+                    guard let self, let ctx else { return }
+                    self.publish(job, ctx)
+                }
+                ctx.invalidateOverlay()
+            } else {
+                complete(try plan.apply { true }, transform: plan.transform, ctx)
             }
         } catch {
             ctx.showMessage(error.localizedDescription)
+            ctx.invalidateOverlay()
         }
+    }
+
+    func finishSubmittedCrop(_ ctx: any ToolContext) {
+        if let job { job.wait(); publish(job, ctx) }
+    }
+
+    private func publish(_ job: Job, _ ctx: any ToolContext) {
+        guard self.job === job else { return }
+        self.job = nil
+        guard let result = job.result(in: ctx) else { ctx.invalidateOverlay(); return }
+        switch result {
+        case .success(let document): complete(document, transform: job.mapping, ctx)
+        case .failure(let error):
+            ctx.showMessage(error.localizedDescription)
+            ctx.invalidateOverlay()
+        }
+    }
+
+    private func complete(_ document: Document, transform: CGAffineTransform, _ ctx: any ToolContext) {
+        reset()
+        ctx.document = document
+        ctx.viewport.center = ctx.viewport.center.applying(transform)
+        ctx.commit(id.displayName)
+        ctx.invalidate(nil)
         ctx.invalidateOverlay()
     }
 
     package func cancelPending(_ ctx: any ToolContext) {
+        job?.cancel()
+        job = nil
         reset()
         ctx.invalidateOverlay()
     }
 
-    /// A command discards an unreleased line. A released frame can apply to the updated document.
+    /// A command drains a submitted crop but keeps an unsubmitted frame for the updated document.
     package func resolvePendingBeforeCommand(removing layers: Set<LayerID>, _ ctx: any ToolContext) {
+        finishSubmittedCrop(ctx)
         endStraightening(ctx)
     }
 

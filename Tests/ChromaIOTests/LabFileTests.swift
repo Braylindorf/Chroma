@@ -6,6 +6,13 @@ import PrismColorCatalog
 import PrismColorCore
 import Testing
 
+/// Generic Lab is generated at export time. Only the ICC creation date can differ.
+func sameGeneratedLabProfile(_ first: Data, _ second: Data) throws -> Bool {
+    guard try ICCProfile(bytes: first).colorModel == .lab,
+          try ICCProfile(bytes: second).colorModel == .lab else { return false }
+    return first.prefix(24) == second.prefix(24) && first.dropFirst(36) == second.dropFirst(36)
+}
+
 @Suite struct LabFileTests {
     private static let corpus = ProcessInfo.processInfo.environment["CHROMA_PSD_CORPUS"]
         .map { URL(fileURLWithPath: $0).deletingLastPathComponent().appendingPathComponent("psd-lab") }
@@ -194,6 +201,34 @@ import Testing
                 return depth == .eight ? SIMD3<UInt16>(clamping: encoding.encode8(lab)) : encoding.encode16(lab)
             }
             #expect(firstCodes == reference)
+        }
+    }
+
+    /// A transparent black tile is empty although ICC Lab stores neutral chroma as the middle code. A transparent
+    /// tile with another hidden color stays.
+    @Test(arguments: [BitDepth.eight, .sixteen])
+    func emptyTIFFTilesAreNotStored(_ depth: BitDepth) throws {
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("tiles.tiff")
+            let full: UInt16 = depth == .eight ? 255 : 65535, neutral = full / 2 + 1
+            let tiles: [SIMD4<UInt16>] = [[neutral, neutral, neutral, full], [0, neutral, neutral, 0], [neutral, neutral, neutral, 0]]
+            let size = IntSize(width: tiles.count * Tile.size, height: 2)
+            try TIFFStripWriter.write(size: size, colors: 3, alpha: true, depth: depth.rawValue, photometric: 9,
+                                      profile: nil, resolution: 72, compression: .none, to: url) { emit in
+                for _ in 0..<size.height {
+                    var row = Data()
+                    for x in 0..<size.width {
+                        let pixel = tiles[x / Tile.size]
+                        for c in 0..<4 { depth == .eight ? row.append(UInt8(pixel[c])) : row.appendBE(pixel[c]) }
+                    }
+                    try emit(row, false)
+                }
+            }
+            let document = try DocumentIO.read(from: url)
+            #expect(document.colorMode == .lab && document.bitDepth == depth)
+            let raster = try #require(document.activeLayer?.raster)
+            #expect(raster.surface.tiles.keys.map(\.x).sorted() == [0, 2])
+            #expect(raster.pixel(atDocument: IntPoint(x: 5, y: 1)).w == 1)
         }
     }
 

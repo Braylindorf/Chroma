@@ -17,7 +17,7 @@ package struct RasterPages: Sendable {
     package let url: URL
     package let pages: [Page]
     package let isAnimated: Bool
-    /// Bits per channel of the first picture, which every layer takes.
+    /// Estimated storage depth of the first picture, which every layer takes.
     private let depth: Int
     private let data: Data
     private let tiffPages: [TIFFDirectory]
@@ -44,7 +44,7 @@ package struct RasterPages: Sendable {
                                           orientation: directory.short(274, in: data))
                 return Page(id: index, size: size, duration: nil, sourceIndex: 0)
             }
-            let depth = directories[0].short(258, in: data) ?? 1
+            let depth = directories[0].layerDepth(in: data)
             return Self(url: url, pages: pages, isAnimated: false, depth: depth, data: data, tiffPages: directories)
         }
 

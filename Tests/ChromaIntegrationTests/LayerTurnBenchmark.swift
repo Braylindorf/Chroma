@@ -1,4 +1,5 @@
 import ChromaCore
+@testable import ChromaTestSupport
 import ChromaTools
 @testable import ChromaUI
 import CoreGraphics
@@ -35,6 +36,18 @@ import Testing
         return layer
     }
 
+    /// The same picture as native plates, some of them partly transparent.
+    private func inks(_ size: IntSize, _ format: CMYKFormat) -> Layer {
+        var raster = CMYKRaster(format: format)
+        let scale = Int(format.maximum) / 255
+        raster.edit(IntRect(size: size)) { point, _ in
+            func code(_ n: Int) -> UInt16 { UInt16((n & 255) * scale) }
+            let n = point.x &* 31 &+ point.y &* 17 &+ (point.x >> 8) &* 7
+            return CMYKSample(ink: SIMD4(code(n), code(n &* 3), code(n &* 5), code(n &* 7)), alpha: point.x & 7 == 0 ? code(n) : format.maximum)
+        }
+        return Layer(name: "Inks", content: .inks(raster))
+    }
+
     private func session(_ layers: [Layer], _ size: IntSize, _ format: PixelFormat, selection: Selection? = nil) -> EditorSession {
         let defaults = TestDefaults.make("layer-turn"), app = AppModel(swatchDefaults: defaults)
         app.openWindow = nil
@@ -47,7 +60,19 @@ import Testing
         return session
     }
 
-    private func measure(_ key: String, commands wanted: Set<String>? = nil, _ make: () -> EditorSession) {
+    private func session(_ layer: Layer, _ size: IntSize, _ format: CMYKFormat, selection: Selection) throws -> EditorSession {
+        let defaults = TestDefaults.make("layer-turn"), app = AppModel(swatchDefaults: defaults)
+        app.openWindow = nil
+        var document = Document(size: size, inkFormat: format, profile: try .generic())
+        document.layers = [layer]
+        document.setActiveLayer(layer.id)
+        document.selection = selection
+        let session = EditorSession(document: document, name: "Turn", app: app, viewDefaults: defaults)
+        session.viewport = Viewport(zoom: 0.2)
+        return session
+    }
+
+    private func measure(_ key: String, commands wanted: Set<String>? = nil, _ make: () throws -> EditorSession) rethrows {
         let commands: [(String, @MainActor (EditorSession) -> Void)] = [
             ("turn90", { $0.turnActiveLayer(.clockwise90) }),
             ("turn180", { $0.turnActiveLayer(.half) }),
@@ -58,7 +83,7 @@ import Testing
             ("boxFlipV", { flip($0, .height) }),
         ]
         for (name, command) in commands where wanted?.contains(name) ?? true {
-            let s = make()
+            let s = try make()
             var times: [Double] = []
             for _ in 0..<7 {
                 let step = s.history.currentIndex
@@ -79,7 +104,7 @@ import Testing
     }
 
     @Test(.enabled(if: !sizes.isEmpty), arguments: sizes)
-    func turnsAndFlips(count: Int) {
+    func turnsAndFlips(count: Int) throws {
         let size = IntSize(width: 6000, height: 4000)
         // Several layers of the wider formats would measure the memory of the Mac.
         for format in count == 1 ? [PixelFormat.rgba8, .rgba16f, .rgba16u, .rgba32f] : [.rgba8, .rgba16u] {
@@ -92,6 +117,14 @@ import Testing
             let selection = Selection(rect: IntRect(x: 100, y: 100, width: 5800, height: 3800), canvas: size)
             measure("turn_selected_\(format)", commands: ["turn90", "turn180"]) {
                 session(picture, size, format, selection: selection)
+            }
+        }
+        guard count == 1 else { return }
+        let selection = Selection(rect: IntRect(x: 100, y: 100, width: 5800, height: 3800), canvas: size)
+        for format in CMYKFormat.allCases {
+            let picture = inks(size, format)
+            try measure("turn_selected_\(format)", commands: ["turn90", "turn180"]) {
+                try session(picture, size, format, selection: selection)
             }
         }
     }

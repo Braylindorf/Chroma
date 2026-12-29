@@ -51,17 +51,31 @@ public extension ToolContext {
 @MainActor final class CMYKEyedropper: Tool {
     let id: ToolID = .eyedropper
     private let queue = DispatchQueue(label: "Chroma native area samples", qos: .userInitiated)
-    private final class Gesture {
-        var key: Key?
+    /// The latest ink asked for one swatch, until it is published.
+    private final class Target {
+        let background: Bool
         var profile: CMYKProfile?
         var format: CMYKFormat?
         var latest: CMYKSampleJob?
         var ready: CMYKSample?
+        var worker: AreaPaintWorker<CMYKSampleJob, (CMYKSampleJob, CMYKSample)>?
+
+        init(background: Bool) { self.background = background }
+
+        func cancel() {
+            worker?.cancel()
+            worker = nil
+        }
+    }
+
+    /// One press. Each swatch has its own target, so ⌥ pressed during a drag leaves the last ink sampled for the other alone.
+    private final class Gesture {
+        let foreground = Target(background: false), background = Target(background: true)
+        var key: Key?
         var center: IntPoint?
         var size = 1
         var originalForeground: Swatch?
         var originalBackground: Swatch?
-        var worker: AreaPaintWorker<CMYKSampleJob, (CMYKSampleJob, CMYKSample)>?
     }
 
     private enum Swatch: Equatable {
@@ -69,7 +83,7 @@ public extension ToolContext {
         case maskColor(RGBA)
     }
 
-    private var pending: [Gesture] = []
+    private var pending: [Target] = []
     private var current: Gesture?
     var hasPendingState: Bool { current != nil || !pending.isEmpty }
 
@@ -131,7 +145,7 @@ public extension ToolContext {
 
     /// Capture the latest request for this target, including one still averaging its pixels.
     func latestSample(background: Bool, forFirstDab: Bool) -> CMYKSampleJob? {
-        let job = pending.last { $0.key?.background == background }?.latest
+        let job = pending.last { $0.background == background }?.latest
         if forFirstDab { job?.heldForFirstDab = true }
         return job
     }
@@ -139,31 +153,29 @@ public extension ToolContext {
     /// A manual edit supersedes earlier requests for this swatch and ends a drag that samples to it.
     /// Strokes retain their own reference to the sampled recipe, so replacing the swatch cannot recolor queued paint.
     func replace(_ recipe: PaintInk, background: Bool, _ ctx: any ToolContext) {
-        pending.removeAll { gesture in
-            guard gesture.key?.background == background else { return false }
-            gesture.worker?.cancel()
+        pending.removeAll { target in
+            guard target.background == background else { return false }
+            target.cancel()
             return true
         }
         if current?.key?.background == background { endGesture(ctx) }
         guard let job = recipe.pending else { ctx.setSampledInk(recipe.stored, background: background); return }
-        let gesture = Gesture()
-        gesture.key = Key(revision: ctx.structureRevision, layer: nil, rect: .zero, merged: false,
-                          background: background, pointSample: true)
-        gesture.format = ctx.document.inkFormat
-        gesture.profile = ctx.document.cmykProfile
-        gesture.latest = job
-        pending.append(gesture)
-        submit(job, gesture: gesture, ctx)
+        let target = Target(background: background)
+        target.format = ctx.document.inkFormat
+        target.profile = ctx.document.cmykProfile
+        target.latest = job
+        pending.append(target)
+        submit(job, to: target, ctx)
     }
 
-    private func submit(_ job: CMYKSampleJob, gesture: Gesture, _ ctx: any ToolContext) {
-        if gesture.worker == nil {
-            gesture.worker = AreaPaintWorker(queue: queue, render: { ($0, $0.value()) }, notify: { [weak self, weak ctx] in
+    private func submit(_ job: CMYKSampleJob, to target: Target, _ ctx: any ToolContext) {
+        if target.worker == nil {
+            target.worker = AreaPaintWorker(queue: queue, render: { ($0, $0.value()) }, notify: { [weak self, weak ctx] in
                 guard let self, let ctx else { return }
                 publish(ctx)
             })
         }
-        gesture.worker?.submit(job)
+        target.worker?.submit(job)
     }
 
     func release(_ job: CMYKSampleJob, _ ctx: any ToolContext) {
@@ -198,35 +210,35 @@ public extension ToolContext {
             // Mask paint uses the interface swatches. This bounded scalar average is ready
             // immediately for an Option-pick followed by a mask brush or fill.
             let gray = Self.maskGray(mask, in: rect)
-            set(.maskColor(RGBA(r: gray, g: gray, b: gray)), background: key.background, gesture: gesture, format: format, ctx)
+            set(.maskColor(RGBA(r: gray, g: gray, b: gray)), background: key.background, format: format, ctx)
             return
         }
         let request = Request(key: key, document: doc, raster: raster, format: format)
-        gesture.profile = doc.cmykProfile
-        gesture.format = format
+        let target = key.background ? gesture.background : gesture.foreground
+        target.profile = doc.cmykProfile
+        target.format = format
         let job = CMYKSampleJob { request.average() }
-        gesture.latest = job
-        gesture.ready = nil
-        if pending.last !== gesture { pending.append(gesture) }
+        target.latest = job
+        target.ready = nil
+        if !pending.contains(where: { $0 === target }) { pending.append(target) }
         if rect.area > 1 && ctx.supportsDeferredBrushCommit {
-            submit(job, gesture: gesture, ctx)
+            submit(job, to: target, ctx)
         } else {
-            gesture.worker?.cancel()
-            gesture.worker = nil
-            gesture.ready = job.value()
+            target.cancel()
+            target.ready = job.value()
             publish(ctx)
         }
     }
 
     private func publish(_ ctx: any ToolContext, atCommandBoundary: Bool = false) {
-        while let gesture = pending.first, let job = gesture.latest, let key = gesture.key {
-            if let (completed, sample) = gesture.worker?.takeResult(), completed === job { gesture.ready = sample }
-            guard let ink = gesture.ready, atCommandBoundary || !job.heldForFirstDab else { break }
+        while let target = pending.first, let job = target.latest {
+            if let (completed, sample) = target.worker?.takeResult(), completed === job { target.ready = sample }
+            guard let ink = target.ready, atCommandBoundary || !job.heldForFirstDab else { break }
             pending.removeFirst()
-            gesture.worker = nil
-            guard gesture.format == ctx.document.inkFormat, gesture.profile?.digest == ctx.document.cmykProfile?.digest else { continue }
-            guard let format = gesture.format else { continue }
-            set(.ink(ink), background: key.background, gesture: gesture, format: format, ctx)
+            target.worker = nil
+            guard target.format == ctx.document.inkFormat, target.profile?.digest == ctx.document.cmykProfile?.digest else { continue }
+            guard let format = target.format else { continue }
+            set(.ink(ink), background: target.background, from: target, format: format, ctx)
         }
     }
 
@@ -251,31 +263,36 @@ public extension ToolContext {
         return Float(Double(sum) / (Double(rect.area) * 65535))
     }
 
-    private func set(_ swatch: Swatch, background: Bool, gesture: Gesture, format: CMYKFormat, _ ctx: any ToolContext) {
+    /// `target` is nil for a color sampled inside the event of the press in progress.
+    private func set(_ swatch: Swatch, background: Bool, from target: Target? = nil, format: CMYKFormat, _ ctx: any ToolContext) {
         let previous: Swatch
         switch swatch {
         case .ink:
             previous = .ink(background ? ctx.document.backgroundInk ?? .paper(format)
                                        : ctx.document.foregroundInk ?? .black(format))
-        case .maskColor:
-            previous = .maskColor(background ? ctx.backgroundColor : ctx.foregroundColor)
+            guard swatch != previous else { return }
+        case .maskColor(let color):
+            previous = .maskColor(ctx.storedSwatch(background: background))
+            guard color != (background ? ctx.backgroundColor : ctx.foregroundColor) else { return }
         }
-        guard swatch != previous else { return }
         // Capture on the first publication, after earlier queued gestures have published.
-        if gesture === current {
+        if let current, target.map({ $0 === current.foreground || $0 === current.background }) ?? true {
             if background {
-                if gesture.originalBackground == nil { gesture.originalBackground = previous }
-            } else if gesture.originalForeground == nil { gesture.originalForeground = previous }
+                if current.originalBackground == nil { current.originalBackground = previous }
+            } else if current.originalForeground == nil { current.originalForeground = previous }
         }
-        apply(swatch, background: background, ctx)
-    }
-
-    private func apply(_ swatch: Swatch, background: Bool, _ ctx: any ToolContext) {
         switch swatch {
         case .ink(let ink): ctx.setSampledInk(ink, background: background)
         case .maskColor(let color):
             if background { ctx.backgroundColor = color }
             else { ctx.foregroundColor = color }
+        }
+    }
+
+    private func restore(_ swatch: Swatch, background: Bool, _ ctx: any ToolContext) {
+        switch swatch {
+        case .ink(let ink): ctx.setSampledInk(ink, background: background)
+        case .maskColor(let color): ctx.restoreSwatch(color, background: background)
         }
     }
 
@@ -287,10 +304,10 @@ public extension ToolContext {
 
     private func cancelGesture(_ ctx: any ToolContext) {
         guard let gesture = current else { return }
-        gesture.worker?.cancel()
-        pending.removeAll { $0 === gesture }
-        if let foreground = gesture.originalForeground { apply(foreground, background: false, ctx) }
-        if let background = gesture.originalBackground { apply(background, background: true, ctx) }
+        for target in [gesture.foreground, gesture.background] { target.cancel() }
+        pending.removeAll { $0 === gesture.foreground || $0 === gesture.background }
+        if let foreground = gesture.originalForeground { restore(foreground, background: false, ctx) }
+        if let background = gesture.originalBackground { restore(background, background: true, ctx) }
         endGesture(ctx)
         publish(ctx)
     }
@@ -303,14 +320,14 @@ public extension ToolContext {
 
     /// Publishes the samples asked for so far. A press goes on, and queued paint keeps the recipe it captured.
     func finishSamples(_ ctx: any ToolContext) {
-        for gesture in pending { gesture.worker?.drain() }
+        for target in pending { target.worker?.drain() }
         publish(ctx, atCommandBoundary: true)
     }
 
     /// The same for the foreground's samples. Waits for those asked for earlier, which publish first, but for no later one.
     func finishForegroundSample(_ ctx: any ToolContext) {
-        guard let last = pending.lastIndex(where: { $0.key?.background == false }) else { return }
-        for gesture in pending[...last] { gesture.worker?.drain() }
+        guard let last = pending.lastIndex(where: { !$0.background }) else { return }
+        for target in pending[...last] { target.worker?.drain() }
         publish(ctx, atCommandBoundary: true)
     }
 
@@ -322,7 +339,7 @@ public extension ToolContext {
         if !includeInProgress { commitPending(ctx) }
     }
     func cancelPending(_ ctx: any ToolContext) {
-        for gesture in pending { gesture.worker?.cancel() }
+        for target in pending { target.cancel() }
         pending.removeAll()
         cancelGesture(ctx)
     }

@@ -114,6 +114,22 @@ extension DocumentIO {
     }
 }
 
+/// Decides whether a finished file may take its place. Called on the writing thread.
+package protocol ReplacementPolicy: Sendable {
+    /// What the new file may do at `destination`, asked once, right before it is put there. Nil refuses.
+    func replacement(at destination: URL) -> Replacement?
+    /// `file` describes the new file in its place.
+    func didReplace(_ destination: URL, with file: stat)
+}
+
+package enum Replacement: Sendable { case replacesFile, takesFreeName }
+
+extension DocumentIO {
+    /// Holds each file that a write finishes to what the policy allows. A refusal throws `IOError.destinationChanged`
+    /// and leaves what is at the destination as it is.
+    @TaskLocal package static var replacementPolicy: (any ReplacementPolicy)?
+}
+
 enum FileIO {
     @TaskLocal fileprivate static var fixedDestinations = false
 
@@ -141,20 +157,22 @@ enum FileIO {
     /// Gives a file about to replace `original` its tags and other extended attributes, access list, group, permissions
     /// and creation date. A failed transfer must stop the rename while the original is still intact. macOS lets
     /// few accounts assign an owner or group, so those can differ. Another group gets no access the original didn't give it.
-    private static func keepMetadata(of original: URL, on replacement: URL) throws {
+    /// Returns the version it copied from, or nil without a file there.
+    private static func keepMetadata(of original: URL, on replacement: URL) throws -> MetadataVersion? {
+        // Read before copying, so that a change during the copy shows later.
         var info = stat()
         guard lstat(original.path, &info) == 0 else {
-            if errno == ENOENT { return }
+            if errno == ENOENT { return nil }
             throw IOError.writeFailed("could not read the existing file’s attributes")
         }
         if info.st_mode & S_IFMT == S_IFLNK {
             if fixedDestinations { throw linkError(original) }
             // Resolution can fail when the target denies access. Only replace a genuinely dangling link.
             var target = stat()
-            if stat(original.path, &target) != 0, errno == ENOENT { return }
+            if stat(original.path, &target) != 0, errno == ENOENT { return MetadataVersion(info) }
             throw IOError.writeFailed("could not resolve the link to the existing file")
         }
-        guard info.st_mode & S_IFMT == S_IFREG else { return }
+        guard info.st_mode & S_IFMT == S_IFREG else { return MetadataVersion(info) }
         if info.st_birthtimespec.tv_sec != 0 || info.st_birthtimespec.tv_nsec != 0 {
             let born = Date(timeIntervalSince1970: Double(info.st_birthtimespec.tv_sec) + Double(info.st_birthtimespec.tv_nsec) / 1e9)
             try FileManager.default.setAttributes([.creationDate: born], ofItemAtPath: replacement.path)
@@ -181,6 +199,32 @@ enum FileIO {
               try accessList(of: replacement) == access else {
             throw IOError.writeFailed("could not preserve the existing file’s attributes and permissions")
         }
+        return MetadataVersion(info)
+    }
+
+    /// Changes with every edit of a file's attributes, access list or permissions, where the volume keeps change times.
+    private struct MetadataVersion: Equatable {
+        let device: dev_t, file: ino_t, seconds: Int, nanoseconds: Int
+
+        init(_ info: stat) {
+            (device, file) = (info.st_dev, info.st_ino)
+            (seconds, nanoseconds) = (info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec)
+        }
+    }
+
+    /// Copies the metadata again when someone changed it after `copied`. A file that changes all the time can't hold up the
+    /// save, and what changes between the last look and the rename is lost.
+    private static func refreshMetadata(of original: URL, on replacement: URL, copied: MetadataVersion?) throws {
+        var copied = copied
+        for _ in 0..<3 {
+            var info = stat()
+            guard lstat(original.path, &info) == 0, MetadataVersion(info) != copied else { return }
+            // The first copy can have taken away the permission to write another one.
+            guard clearAccessList(of: replacement), chmod(replacement.path, 0o600) == 0 else {
+                throw IOError.writeFailed("could not preserve the existing file’s attributes and permissions")
+            }
+            copied = try keepMetadata(of: original, on: replacement)
+        }
     }
 
     /// The identifier of an access list entry for whichever group owns the file.
@@ -193,12 +237,7 @@ enum FileIO {
         let failure = IOError.writeFailed("could not preserve the existing file’s access list")
         guard let list = acl_get_file(file.path, ACL_TYPE_EXTENDED) else {
             guard errno == ENOENT || errno == ENOTSUP else { throw failure }
-            if let replacement, let inherited = acl_get_file(replacement.path, ACL_TYPE_EXTENDED) {
-                acl_free(UnsafeMutableRawPointer(inherited))
-                guard let empty = acl_init(0) else { throw failure }
-                defer { acl_free(UnsafeMutableRawPointer(empty)) }
-                guard acl_set_file(replacement.path, ACL_TYPE_EXTENDED, empty) == 0 else { throw failure }
-            }
+            if let replacement, !clearAccessList(of: replacement) { throw failure }
             return nil
         }
         defer { acl_free(UnsafeMutableRawPointer(list)) }
@@ -208,6 +247,15 @@ enum FileIO {
         var data = Data(count: size)
         guard data.withUnsafeMutableBytes({ acl_copy_ext($0.baseAddress, list, size) }) == size else { throw failure }
         return data
+    }
+
+    /// False when the file still has a list afterwards.
+    private static func clearAccessList(of file: URL) -> Bool {
+        guard let list = acl_get_file(file.path, ACL_TYPE_EXTENDED) else { return true }
+        acl_free(UnsafeMutableRawPointer(list))
+        guard let empty = acl_init(0) else { return false }
+        defer { acl_free(UnsafeMutableRawPointer(empty)) }
+        return acl_set_file(file.path, ACL_TYPE_EXTENDED, empty) == 0
     }
 
     /// Removes what a save left in `directory` when the app or the Mac stopped in the middle of it. A save in progress
@@ -249,17 +297,43 @@ enum FileIO {
             try write(file, temporary)
             try file.synchronize()
             try file.close()
-            try keepMetadata(of: destination, on: temporary)
-            // Both paths are on the same volume. rename replaces an existing file atomically.
-            guard rename(temporary.path, destination.path) == 0 else {
-                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-            }
+            let copied = try keepMetadata(of: destination, on: temporary)
+            try replace(destination, with: temporary, metadataFrom: copied)
             scheduleCleanup(directory)
+        } catch let limit as PSDSizeLimit {
+            throw limit
         } catch let error as IOError {
             throw error
         } catch {
             throw IOError.writeFailed(error.localizedDescription)
         }
+    }
+
+    /// Moves `temporary` to `destination`, on the same volume. rename replaces an existing file atomically. What another
+    /// program writes there between the check and the rename is lost.
+    private static func replace(_ destination: URL, with temporary: URL, metadataFrom copied: MetadataVersion?) throws {
+        func systemError() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        var file = stat(), placed = stat()
+        let policy = DocumentIO.replacementPolicy
+        guard let replacement = policy.map({ $0.replacement(at: destination) }) ?? .replacesFile else {
+            throw IOError.destinationChanged(destination)
+        }
+        // The policy can take a while, because it may read the whole file.
+        if replacement == .replacesFile { try refreshMetadata(of: destination, on: temporary, copied: copied) }
+        guard lstat(temporary.path, &file) == 0 else { throw systemError() }
+        switch replacement {
+        case .takesFreeName:
+            if renamex_np(temporary.path, destination.path, UInt32(RENAME_EXCL)) == 0 { break }
+            if errno == EEXIST { throw IOError.destinationChanged(destination) }
+            // Some volumes can't refuse a taken name.
+            guard errno == ENOTSUP || errno == EINVAL else { throw systemError() }
+            fallthrough
+        case .replacesFile:
+            guard rename(temporary.path, destination.path) == 0 else { throw systemError() }
+        }
+        // The rename changed only the file's change time.
+        if lstat(destination.path, &placed) == 0, placed.st_ino == file.st_ino { file.st_ctimespec = placed.st_ctimespec }
+        policy?.didReplace(destination, with: file)
     }
 
     /// Private, seekable scratch storage with deterministic cleanup on cancellation or failure.

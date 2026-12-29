@@ -91,7 +91,8 @@ multiple of 257, including RGB beneath zero alpha. Encoding into half-float asso
 precision and rounds the associated channels and alpha to binary16, so hidden color becomes zero.
 Widening half-float unassociates at Float32 and rounds to UInt16, with zero RGB at zero alpha. Mode
 and profile conversions into 16-bit RGB, Grayscale or Lab target UInt16. Layer mask bytes widen by 257,
-and masks narrow to bytes when changing to a depth other than 16 bits.
+and masks narrow to bytes for 8-bit and Bitmap storage. A 32-bit document supports both byte and
+word masks independently of its Float32 pixel storage.
 
 Leaving exact storage through Bitmap or 32-bit Grayscale projects the actual source samples
 before writing the destination representation. Bitmap uses the legacy working-space luma threshold
@@ -130,6 +131,10 @@ the same lifetime rule to the ink and coverage views. Cache eviction alone canno
 [`Selection.coverage`](../../Sources/ChromaCore/Selection/Selection.swift) supplies fractional coverage from the byte mask. A value of 255 selects
 fully. A layer mask uses 255 to reveal. [`LayerMask.value(atDocument:)`](../../Sources/ChromaCore/Model/Layer.swift) subtracts its own origin and
 returns `defaultValue` outside the stored rectangle. The mask’s link flag controls movement with the layer.
+
+For worker edits, `Layer.editTree` visits a subtree in place, moving sibling arrays out and back to
+keep call stack use independent of group depth. Ink compositing keeps pending group rows on an
+explicit stack because channel encoders can request a row from any worker.
 
 ## RGB working profiles
 
@@ -284,16 +289,17 @@ when the tool factory cannot edit plates or a command can still invoke an RGB-on
 | --- | --- |
 | [PixelFormatTests.swift](../../Tests/ChromaCoreTests/PixelFormatTests.swift) | `retainedStorageIsNeverMutated` checks a live alias across a write. |
 | [MemoryTileTests.swift](../../Tests/ChromaCoreTests/MemoryTileTests.swift) | `uniformTilesShareStorageAndPreserveExactBitsAfterMutation` checks interning and detachment. |
-| [ColorModeWorkflowTests.swift](../../Tests/ChromaIntegrationTests/ColorModeWorkflowTests.swift) | `brushFillAndPasteConstrainColor` exercises mode projection through editing commands. |
-| [NativeCMYKWorkflowTests.swift](../../Tests/ChromaIntegrationTests/NativeCMYKWorkflowTests.swift) | `maskPaintKeepsEveryInk` verifies plate preservation when painting the layer mask at both depths. `profileConvertIsAtomicAndUndoable` and `commandSafetyAndProcessAdjustments` exercise profile and command boundaries. |
+| [ColorModeWorkflowTests.swift](../../Tests/ChromaDocumentTests/ColorModeWorkflowTests.swift) | `brushFillAndPasteConstrainColor` exercises mode projection through editing commands. |
+| [NativeCMYKWorkflowTests.swift](../../Tests/ChromaDocumentTests/NativeCMYKWorkflowTests.swift) | `maskPaintKeepsEveryInk` verifies plate preservation when painting the layer mask at both depths. `profileConvertIsAtomicAndUndoable` and `commandSafetyAndProcessAdjustments` exercise profile and command boundaries. |
 | [ICCConversionParityTests.swift](../../Tests/ChromaCoreTests/ICCConversionParityTests.swift) | Checks exact paper endpoints, hidden inks, and fixed Generic CMYK patches, neutral ramp and black-ink ramp. |
-| [CMYKCommandAvailabilityTests.swift](../../Tests/ChromaIntegrationTests/CMYKCommandAvailabilityTests.swift) | `quickExportAvailabilityMatchesNativeWriter` checks the shared format gate and Quick Export’s rejection of native CMYK PNG. |
+| [CMYKCommandAvailabilityTests.swift](../../Tests/ChromaDocumentTests/CMYKCommandAvailabilityTests.swift) | `quickExportAvailabilityMatchesNativeWriter` checks the shared format gate and Quick Export’s rejection of native CMYK PNG. |
 
 ## Vector mask coverage
 
 A layer can carry a pixel mask and a separate editable vector mask. The vector mask
-fills its contours using nonzero winding. Open contours close for filling, a path with
-no anchors reveals everything, and a nonempty path with no filled area reveals nothing.
+fills its contours using nonzero winding. Open contours close for filling. An empty mask
+reveals everything unless it has no contours and explicitly starts with zero coverage.
+A nonempty path with no filled area reveals nothing.
 `LayerCoverage` multiplies the two enabled masks. Raster crops use byte coverage at 8-bit
 depth and word coverage at 16 and 32 bits. At reduced zoom, a sample where both masks
 vary averages their combined document-pixel coverage. Native CMYK composites apply that

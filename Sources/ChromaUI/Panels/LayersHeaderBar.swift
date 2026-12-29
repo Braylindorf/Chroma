@@ -82,9 +82,8 @@ final class LayersHeaderController {
         if old?.opacity != s.opacity || old?.hasLayer != s.hasLayer {
             v.percent(.opacity).show(s.hasLayer ? Self.percentage(s.opacity) : 100, enabled: s.hasLayer, reason: reason)
         }
-        if old?.fillOpacity != s.fillOpacity || old?.hasLayer != s.hasLayer || old?.fillUnavailable != s.fillUnavailable {
-            v.percent(.fill).show(s.hasLayer ? Self.percentage(s.fillOpacity) : 100, enabled: s.hasLayer && s.fillUnavailable == nil,
-                                  reason: reason ?? s.fillUnavailable)
+        if old?.fillOpacity != s.fillOpacity || old?.hasLayer != s.hasLayer {
+            v.percent(.fill).show(s.hasLayer ? Self.percentage(s.fillOpacity) : 100, enabled: s.hasLayer, reason: reason)
         }
         if old?.locks != s.locks || old?.hasLayer != s.hasLayer {
             for b in v.locks {
@@ -141,9 +140,12 @@ final class LayersHeaderController {
     }
 
     private func set(_ kind: PercentKind, _ id: LayerID, _ value: Double, commit: Bool) {
+        let committed = session.committedDocument.layer(id)
+        /// `percentage` can round, so the committed value's own number brings that value back.
+        func fraction(_ stored: Float?) -> Float { stored.flatMap { Self.percentage($0) == value ? $0 : nil } ?? Float(value / 100) }
         switch kind {
-        case .opacity: session.setOpacity(id, Float(value / 100), commit: commit)
-        case .fill: session.setFillOpacity(id, Float(value / 100), commit: commit)
+        case .opacity: session.setOpacity(id, fraction(committed?.opacity), commit: commit)
+        case .fill: session.setFillOpacity(id, fraction(committed?.fillOpacity), commit: commit)
         }
     }
 
@@ -373,8 +375,9 @@ final class PercentControlView: NSView, NSTextFieldDelegate {
         popover?.close()
     }
 
-    private func setLive(_ v: Double) {
-        let q = NumberText.quantize(clamp(v, 0, 100), precision: 0)
+    private func setLive(_ v: Double) { setLive(exactly: NumberText.quantize(clamp(v, 0, 100), precision: 0)) }
+
+    private func setLive(exactly q: Double) {
         let start = draft?.start ?? value
         guard q != (draft?.current ?? value) else { return }
         draft = (start, q)
@@ -394,8 +397,12 @@ final class PercentControlView: NSView, NSTextFieldDelegate {
     private func scrubbed(_ dx: CGFloat, fine: Double, ended: Bool) {
         guard enabled else { return }
         if ended { scrubStart = nil; endEdit(); return }
-        if scrubStart == nil { scrubStart = draft?.current ?? value }
-        setLive((scrubStart ?? value) + Double(dx) * 0.5 * fine)
+        let start = scrubStart ?? draft?.current ?? value
+        scrubStart = start
+        let v = start + Double(dx) * 0.5 * fine
+        // Back at the number the drag started from: the exact value behind it.
+        let isBack = NumberText.quantize(clamp(v, 0, 100), precision: 0) == NumberText.quantize(start, precision: 0)
+        if isBack { setLive(exactly: start) } else { setLive(v) }
     }
 
     // MARK: Field

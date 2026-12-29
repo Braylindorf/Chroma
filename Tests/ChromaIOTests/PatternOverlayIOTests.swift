@@ -23,7 +23,7 @@ import Testing
         let url = directory.appendingPathComponent("overlay.chroma")
         try DocumentIO.writeNative(document, to: url)
         let manifest = try NativeAnnotationsTests.manifest(url)
-        #expect(Set(manifest["features"] as? [String] ?? []) == ["pattern-fills", "pattern-overlays"])
+        #expect(Set(manifest["features"] as? [String] ?? []) == ["layer-effect-drawing", "pattern-fills", "pattern-overlays"])
         #expect((manifest["patterns"] as? [Any])?.count == 1)
         let opened = try DocumentIO.read(from: url)
         let restored = try #require(opened.layer(shaped.id)?.style?.patternOverlay)
@@ -69,7 +69,7 @@ import Testing
         var plain = document
         plain.layers = [shaped]
         try DocumentIO.writeNative(plain, to: url)
-        #expect(try NativeAnnotationsTests.manifest(url)["features"] as? [String] == ["pattern-overlays"])
+        #expect(try NativeAnnotationsTests.manifest(url)["features"] as? [String] == ["layer-effect-drawing", "pattern-overlays"])
         plain.layers[0].style?.patternOverlay = nil
         try DocumentIO.writeNative(plain, to: url)
         let legacy = try NativeAnnotationsTests.manifest(url)

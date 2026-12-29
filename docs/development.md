@@ -35,7 +35,7 @@ ChromaCore, ChromaIO, ChromaRender, ChromaUI → PrismColorCore, PrismColorApple
 A file marked `// CONTRACT` is an interface other modules or folders build on: keep its signatures and persisted values,
 and add freely.
 
-Tests mirror the modules (`Tests/Chroma*Tests`); all but `ChromaToolsTests` also link `PrismColorCatalog`. `ChromaIntegrationTests` drives the real `EditorSession` through `App/Commands/`, session extensions and the engine.
+Tests mirror the modules (`Tests/Chroma*Tests`); all but `ChromaToolsTests` also link `PrismColorCatalog`. Five more targets drive the real `EditorSession` through `App/Commands/`, session extensions and the engine, one per area: `ChromaInterfaceTests`, `ChromaGeometryTests`, `ChromaPaintingTests`, `ChromaDocumentTests` and `ChromaIntegrationTests`. They share the helpers in `Tests/ChromaTestSupport`. See [Which target](testing-and-diagnostics.md#which-target).
 
 ## Rules that are easy to break
 
@@ -65,7 +65,7 @@ Tests mirror the modules (`Tests/Chroma*Tests`); all but `ChromaToolsTests` also
 8. **Persisted values are permanent.** Raw values, `BlendMode.shaderIndex`, `.chroma` manifest fields and
    `UserDefaults` keys keep their names and numbers, and old files keep opening. Add; don't rename.
 9. **A Swift build does not compile the shaders.** Metal sources are Swift strings joined in
-   `ShaderSources.complete`. After any shader change run `swift test --filter ChromaRenderTests`.
+   `ShaderSources.complete`. After any shader change run `swift test --test-product ChromaRenderTests`.
 
 ## Build and verify
 
@@ -73,8 +73,8 @@ You need macOS 26 or later and Xcode 26 or later. Without network access, see [o
 
 | What | Command |
 | --- | --- |
-| Build | `swift build` (one module: `swift build --target ChromaRender`) |
-| Test | `swift test` (one target or suite: `swift test --filter ChromaToolsTests`) |
+| Build | `swift build` (one module: `swift build --target ChromaRender`; release: `swift build -c release --product Chroma`) |
+| Test | `swift test` (one target: `swift test --test-product ChromaToolsTests`; add `--filter <suite>` for one suite. `--filter` alone builds every target) |
 | Both display backends | Run `ChromaRenderTests` and `CanvasPresentationTests` on the default and with `CHROMA_METAL_BACKEND=legacy`. See [Rendering](architecture/rendering.md#shaders-and-backend-checks). |
 | Run the app | `scripts/bundle.sh && open build/Chroma.app` (release; it replaces `build/Chroma.app`) |
 | Performance | `scripts/bench-ab.sh <base-revision>` to measure a change in pairs; `scripts/bench.sh` for the recorded-baseline gate |

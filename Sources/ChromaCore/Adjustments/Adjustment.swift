@@ -10,7 +10,14 @@ public struct BrightnessContrastParams: Codable, Sendable, Equatable {
     public var brightness: Float = 0   // −150…150
     public var contrast: Float = 0     // −50…100
     public var useLegacy = false
+    private var earlierFormula: Bool?
     public init(brightness: Float = 0, contrast: Float = 0) { self.brightness = brightness; self.contrast = contrast }
+
+    /// Uses other curves for Brightness and Contrast. Set on layers read from files that were drawn that way.
+    public var usesEarlierFormula: Bool {
+        get { earlierFormula == true }
+        set { earlierFormula = newValue ? true : nil }
+    }
 }
 
 public struct LevelsChannel: Codable, Sendable, Equatable {
@@ -53,19 +60,44 @@ public struct ExposureParams: Codable, Sendable, Equatable {
 public struct VibranceParams: Codable, Sendable, Equatable {
     public var vibrance: Float = 0      // −100…100
     public var saturation: Float = 0    // −100…100
+    // Older native documents can already declare adjustment-formulas for a different layer.
+    // A missing per-layer marker must still select HSL in those files.
+    private var linearLight: Bool? = true
     public init() {}
+
+    /// Keeps HSL saturation on layers saved with the earlier drawing.
+    public var usesEarlierFormula: Bool {
+        get { linearLight != true }
+        set { linearLight = newValue ? nil : true }
+    }
 }
 
 public struct HueSaturationParams: Codable, Sendable, Equatable {
     public var hue: Float = 0           // −180…180
     public var saturation: Float = 0    // −100…100
     public var lightness: Float = 0     // −100…100
-    public var colorize = false
+    /// Switching modes recalls the other set of sliders. Older files with only one set start both from it.
+    public var colorize = false {
+        didSet {
+            guard colorize != oldValue else { return }
+            let previous = SIMD3(hue, saturation, lightness)
+            if let other = inactiveValues {
+                (hue, saturation, lightness) = (other.x, other.y, other.z)
+            }
+            inactiveValues = previous
+        }
+    }
+    package var inactiveValues: SIMD3<Float>?
+    /// The optional 36-byte extension following the six hue ranges in a PSD.
+    package var psdRangeData: [UInt8]?
     private var rangeEdits: [HueSaturationRange: HueSaturationRangeEdit]?
     public init() {}
 
+    /// Keeps luma for Colorize, or applies Lightness after the other shifts and at most doubles Saturation.
+    public var usesEarlierFormula = false
+
     private enum CodingKeys: String, CodingKey {
-        case hue, saturation, lightness, colorize
+        case hue, saturation, lightness, colorize, inactiveValues, psdRangeData, earlierFormula
         case rangeEdits = "ranges"
     }
 
@@ -75,9 +107,28 @@ public struct HueSaturationParams: Codable, Sendable, Equatable {
         saturation = try values.decode(Float.self, forKey: .saturation)
         lightness = try values.decode(Float.self, forKey: .lightness)
         colorize = try values.decode(Bool.self, forKey: .colorize)
+        inactiveValues = try values.decodeIfPresent(SIMD3<Float>.self, forKey: .inactiveValues)
+        psdRangeData = try values.decodeIfPresent([UInt8].self, forKey: .psdRangeData)
+        if let psdRangeData, psdRangeData.count != 36 {
+            throw DecodingError.dataCorruptedError(forKey: .psdRangeData, in: values, debugDescription: "Invalid Hue/Saturation extension")
+        }
+        // A file can already declare the current Master and range formulas but still use luma for Colorize.
+        usesEarlierFormula = try values.decodeIfPresent(Bool.self, forKey: .earlierFormula) ?? colorize
         if let edits = try values.decodeIfPresent([HueSaturationRange: HueSaturationRangeEdit].self, forKey: .rangeEdits) {
             for (range, edit) in edits { self[range] = edit }
         }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(hue, forKey: .hue)
+        try values.encode(saturation, forKey: .saturation)
+        try values.encode(lightness, forKey: .lightness)
+        try values.encode(colorize, forKey: .colorize)
+        try values.encodeIfPresent(inactiveValues, forKey: .inactiveValues)
+        try values.encodeIfPresent(psdRangeData, forKey: .psdRangeData)
+        try values.encodeIfPresent(rangeEdits, forKey: .rangeEdits)
+        if colorize || usesEarlierFormula { try values.encode(usesEarlierFormula, forKey: .earlierFormula) }
     }
 
     /// Unedited ranges use their default boundaries and have zero shifts.
@@ -121,8 +172,25 @@ public struct ColorBalanceParams: Codable, Sendable, Equatable {
 public struct BlackWhiteParams: Codable, Sendable, Equatable {
     public var reds: Float = 40, yellows: Float = 60, greens: Float = 40
     public var cyans: Float = 60, blues: Float = 20, magentas: Float = 80   // −200…300 (%)
-    public var tint: RGBA? = nil
+    /// The color applied to the image. A nil tint always renders neutral gray.
+    public var tint: RGBA?
+    /// The swatch retained while Tint is off. Older documents have only the active tint.
+    package var inactiveTint: RGBA?
     public init() {}
+
+    package var tintEnabled: Bool {
+        get { tint != nil }
+        set {
+            guard newValue != tintEnabled else { return }
+            if newValue {
+                tint = inactiveTint ?? RGBA(r: 0.88, g: 0.75, b: 0.55)
+                inactiveTint = nil
+            } else {
+                inactiveTint = tint
+                tint = nil
+            }
+        }
+    }
 }
 
 public struct PhotoFilterParams: Codable, Sendable, Equatable {
@@ -152,7 +220,14 @@ public struct SelectiveColorParams: Codable, Sendable, Equatable {
     /// For each color range: (cyan, magenta, yellow, black) adjustments −100…100.
     public var ranges: [SelectiveColorRange: SIMD4<Float>] = [:]
     public var absolute = false
+    private var earlierFormula: Bool?
     public init() {}
+
+    /// Combines Black with the other inks the opposite way. Set on layers read from files that were drawn that way.
+    public var usesEarlierFormula: Bool {
+        get { earlierFormula == true }
+        set { earlierFormula = newValue ? true : nil }
+    }
 }
 public enum SelectiveColorRange: String, Codable, Sendable, CaseIterable {
     case reds, yellows, greens, cyans, blues, magentas, whites, neutrals, blacks
@@ -195,6 +270,50 @@ public enum Adjustment: Codable, Sendable, Equatable {
         case .threshold: .threshold
         case .gradientMap: .gradientMap
         case .desaturate: .desaturate
+        }
+    }
+}
+
+extension Adjustment {
+    /// Whether the settings look different under the earlier formula of their kind.
+    package var dependsOnFormula: Bool {
+        switch self {
+        case .vibrance(let p): p.vibrance > 0 || p.saturation != 0
+        case .brightnessContrast(let p): !p.useLegacy && (p.brightness != 0 || p.contrast != 0)
+        case .hueSaturation(let p):
+            p.colorize ? abs(p.lightness) != 100
+                : p.lightness != 0 || p.saturation > 0 || p.activeRanges.contains { $0.shift.z != 0 || $0.shift.y > 0 }
+        case .selectiveColor(let p): p.ranges.values.contains { $0.w != 0 && ($0.x != 0 || $0.y != 0 || $0.z != 0) }
+        default: false
+        }
+    }
+
+    package var usesEarlierFormula: Bool {
+        get {
+            switch self {
+            case .vibrance(let p): p.usesEarlierFormula
+            case .brightnessContrast(let p): p.usesEarlierFormula
+            case .hueSaturation(let p): p.usesEarlierFormula
+            case .selectiveColor(let p): p.usesEarlierFormula
+            default: false
+            }
+        }
+        set {
+            switch self {
+            case .vibrance(var p):
+                p.usesEarlierFormula = newValue
+                self = .vibrance(p)
+            case .brightnessContrast(var p):
+                p.usesEarlierFormula = newValue
+                self = .brightnessContrast(p)
+            case .hueSaturation(var p):
+                p.usesEarlierFormula = newValue
+                self = .hueSaturation(p)
+            case .selectiveColor(var p):
+                p.usesEarlierFormula = newValue
+                self = .selectiveColor(p)
+            default: break
+            }
         }
     }
 }
@@ -270,6 +389,7 @@ extension Adjustment {
         switch self {
         case .blackAndWhite(var value):
             value.tint = try value.tint.map(color)
+            value.inactiveTint = try value.inactiveTint.map(color)
             return .blackAndWhite(value)
         case .photoFilter(var value):
             value.color = try color(value.color)

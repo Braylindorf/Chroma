@@ -32,6 +32,7 @@ private struct StyleSlider: View {
     var scale: SliderScale = .linear
     /// What the value does, for the slider and the field.
     var help = ""
+    var onCommit: () -> Void = {}
 
     var body: some View {
         let step = pow(10, -Double(precision))
@@ -40,12 +41,14 @@ private struct StyleSlider: View {
             if v != value { value = v }
         })
         HStack(spacing: Theme.space3) {
-            ScrubLabel(title: label, value: q, range: range, perPoint: max((range.upperBound - range.lowerBound) / 300, step),
-                       precision: precision)
+            ScrubLabel(title: label, value: $value, range: range, perPoint: max((range.upperBound - range.lowerBound) / 300, step),
+                       precision: precision, onCommit: onCommit)
                 .frame(width: labelWidth, alignment: .leading)
-            ChromaSlider(value: q, range: range, step: step, scale: scale, accessibilityName: label)
+            ChromaSlider(value: q, range: range, step: step, scale: scale, accessibilityName: label) { editing in
+                if !editing { onCommit() }
+            }
                 .help(help)
-            NumericField(value: q, range: range, precision: precision, unit: unit, step: step, width: 72, accessibilityName: label)
+            NumericField(value: q, range: range, precision: precision, unit: unit, step: step, width: 72, accessibilityName: label, onCommit: onCommit)
                 .help(help)
         }
         .frame(minHeight: Theme.hitMin)
@@ -75,9 +78,7 @@ private struct Check: View {
 // MARK: - Binding helpers
 
 /// 0…1 fraction shown as 0…100 %.
-private func percent(_ b: Binding<Double>) -> Binding<Double> {
-    Binding(get: { b.wrappedValue * 100 }, set: { b.wrappedValue = $0 / 100 })
-}
+private func percent(_ b: Binding<Double>) -> Binding<Double> { b.inPercent() }
 private func percent(_ b: Binding<Float>) -> Binding<Double> {
     Binding(get: { Double(b.wrappedValue) * 100 }, set: { b.wrappedValue = Float($0 / 100) })
 }
@@ -101,24 +102,31 @@ private func contourRow(_ contour: Binding<EffectContour>, antiAliased: Binding<
 struct BlendingOptionsEditor: View {
     @Bindable var editor: LayerStyleEditor
     var body: some View {
+        let reasons = editor.reasons
         StyleGroup(title: "General Blending") {
             StyleRow(label: "Blend mode") {
                 BlendModePicker(mode: $editor.blending.mode, includesPassThrough: editor.layerKind == .group)
                     .fixedSize().frame(width: 160, alignment: .leading)
+                    .disabled(because: reasons.blendMode)
             }
             StyleSlider(label: "Opacity", value: $editor.blending.opacity, range: 0...100, unit: "%")
             StyleSlider(label: "Fill opacity", value: $editor.blending.fill, range: 0...100, unit: "%")
-                .disabled(because: editor.fillProblem)
+            Check(label: "Blend Clipped Layers as Group", isOn: $editor.blending.blendsClippedLayersAsGroup)
+                .help("Apply this layer's blend mode and fill opacity to the layers clipped to it too. When off, they blend on their own.")
+                .disabled(because: reasons.clippedLayers)
+            Check(label: "Blend Interior Effects as Group", isOn: $editor.blending.blendsInteriorEffectsAsGroup)
+                .help("Apply this layer's blend mode and fill opacity to its overlays, Satin and Inner Glow too. When off, they blend on their own.")
+                .disabled(because: reasons.effects)
         }
         StyleGroup(title: "Mask Options") {
             Check(label: "Layer Mask Hides Effects", isOn: $editor.blending.layerMaskHidesEffects)
                 .help("Clip the finished layer effects to the layer mask.")
-                .disabled(because: editor.layerMaskProblem)
+                .disabled(because: reasons.layerMask)
             Check(label: "Vector Mask Hides Effects", isOn: $editor.blending.vectorMaskHidesEffects)
                 .help("Clip the finished layer effects to the vector mask.")
-                .disabled(because: editor.vectorMaskProblem)
+                .disabled(because: reasons.vectorMask)
         }
-        if let problem = editor.effectsProblem {
+        if let problem = reasons.effects {
             EmptyNote(text: problem)
         }
     }
@@ -144,7 +152,7 @@ struct EffectSettingsEditor: View {
             case .patternOverlay:
                 if let overlay = editor.patternOverlay {
                     PatternOverlayEditor(e: overlay)
-                } else if let reason = editor.patternProblem {
+                } else if let reason = editor.patternProblem(given: editor.reasons) {
                     EmptyNote(text: reason)
                 }
             case .stroke: StrokeEditor(e: editor.effect(\.stroke, StrokeEffect()))
@@ -384,12 +392,16 @@ private struct GradientOverlayEditor: View {
 
 private struct PatternOverlayEditor: View {
     @Binding var e: PatternOverlayEffect
+    @Environment(EditorSession.self) private var session
     var body: some View {
         StyleGroup(title: "Pattern") {
             blendRow($e.blendMode)
-            StyleSlider(label: "Opacity", value: percent($e.opacity), range: 0...100, unit: "%", help: "How strongly the pattern covers the layer")
-            PatternFillControls(fill: $e.fill, labelWidth: labelWidth, indent: labelWidth + Theme.space3) { scale in
-                StyleSlider(label: "Scale", value: scale, range: PatternScale.range, unit: "%", scale: PatternScale.slider, help: PatternScale.help)
+            StyleSlider(label: "Opacity", value: percent($e.opacity), range: 0...100, unit: "%", help: "How strongly the pattern covers the layer",
+                        onCommit: session.finishPatternPreview)
+            PatternFillControls(fill: $e.fill, labelWidth: labelWidth, indent: labelWidth + Theme.space3,
+                                onCommit: session.finishPatternPreview) { scale in
+                StyleSlider(label: "Scale", value: scale, range: PatternScale.range, unit: "%", scale: PatternScale.slider, help: PatternScale.help,
+                            onCommit: session.finishPatternPreview)
             }
         }
     }

@@ -79,16 +79,22 @@ public enum AdjustmentMath {
     private static func prepareBounded(_ adjustment: Adjustment) -> Transform {
         switch adjustment {
         case .brightnessContrast(let p):
-            let gain = exp2(-2.5 * p.brightness / 150)
             let contrast = p.contrast / 100
-            return { c, _ in
-                if p.useLegacy {
-                    return unit((c - 0.5) * max(0, 1 + contrast) + (0.5 + p.brightness / 255))
+            if p.useLegacy {
+                return { c, _ in unit((c - 0.5) * max(0, 1 + contrast) + (0.5 + p.brightness / 255)) }
+            }
+            if p.usesEarlierFormula {
+                let gain = exp2(-2.5 * p.brightness / 150)
+                return { c, _ in
+                    let x = c / (c + (1 - c) * gain)
+                    if contrast < 0 { return x + (0.5 - x) * -contrast }
+                    return unit(x + 2 * contrast * (2 * x - 1) * x * (1 - x))
                 }
-                // A midtone exposure curve and endpoint-preserving contrast roll-off.
-                let x = c / (c + (1 - c) * gain)
-                if contrast < 0 { return x + (0.5 - x) * -contrast }
-                return unit(x + 2 * contrast * (2 * x - 1) * x * (1 - x))
+            }
+            let curve = BrightnessContrastCurve(p)
+            return { c, _ in
+                let red = Float(curve(Double(c.x))), green = c.y == c.x ? red : Float(curve(Double(c.y)))
+                return SIMD3(red, green, c.z == c.y ? green : Float(curve(Double(c.z))))
             }
         case .levels(let p):
             return { c, _ in
@@ -107,13 +113,51 @@ public enum AdjustmentMath {
                       expose(c.z, gain, p.offset, tone, power))
             }
         case .vibrance(let p):
+            let strength = clamp(p.vibrance / 100, -1, 1), saturation = clamp(p.saturation / 100, -1, 1)
+            let gain = saturation * (1 + 0.8 * max(0, saturation))
             return { c, _ in
+                if !p.usesEarlierFormula {
+                    var input = c
+                    if strength < 0 {
+                        var hsl = toHSL(c)
+                        let skin = max(0, 1 - abs(hsl.x - 0.08) / 0.12)
+                        hsl.y += strength * (1 - 0.75 * skin) * hsl.y * hsl.y
+                        input = fromHSL(hsl)
+                    }
+                    if strength <= 0 && saturation == 0 { return input }
+                    // Fit to measured RGB patches. In light, the channels move along one line.
+                    // As the weakest channel vanishes, protect the peak and taper the gain.
+                    let light = pow(unit(input), SIMD3(repeating: 2.2))
+                    let peak = light.max(), span = peak - light.min()
+                    guard span > 0 else { return input }
+                    let ratio = light.min() / peak, red = max(0, (light.x - light.y) / span)
+                    let amount = max(0, strength) * (1 - abs(saturation)) * ratio / (1 + ratio) * (1 - 0.42 * red)
+                    let gray = luma(light), pivot = peak + (gray - peak) * ratio
+                    let adjusted = light + (light - gray) * gain + (light - pivot) * amount
+                    return pow(unit(adjusted), SIMD3(repeating: 1 / 2.2))
+                }
                 var hsl = toHSL(c)
                 let skin = max(0, 1 - abs(hsl.x - 0.08) / 0.12)
                 let vibrance = p.vibrance / 100 * (1 - 0.75 * skin)
                 let weight = vibrance >= 0 ? (1 - hsl.y) : hsl.y
                 hsl.y = saturate(hsl.y + vibrance * weight * hsl.y, p.saturation / 100)
                 return fromHSL(hsl)
+            }
+        case .hueSaturation(let p) where !p.colorize && !p.usesEarlierFormula:
+            let ranges = p.activeRanges, master = clamp(p.lightness / 100, -1, 1)
+            return { c, _ in
+                var hsl = toHSL(c), shift = SIMD3(p.hue / 360, p.saturation / 100, 0)
+                if hsl.y > 0 {
+                    for (bounds, rangeShift) in ranges { shift += rangeShift * hueRangeWeight(hsl.x * 360, bounds: bounds) }
+                }
+                // A range lightens toward the largest channel and darkens toward the smallest. Master mixes in white or black.
+                let range = clamp(shift.z, -1, 1)
+                var out = c + ((range < 0 ? c.min() : c.max()) - c) * abs(range)
+                out += ((master < 0 ? 0 : 1) - out) * abs(master)
+                guard shift.x != 0 || shift.y != 0 else { return out }
+                let hue = hsl.x
+                hsl = toHSL(out)
+                return fromHSL(SIMD3(hue + shift.x, intensify(hsl.y, shift.y), hsl.z))
             }
         case .hueSaturation(let p):
             let ranges = p.activeRanges
@@ -137,12 +181,12 @@ public enum AdjustmentMath {
                 }
             }
             return { c, _ in
-                var hsl = toHSL(c)
+                var hsl: SIMD3<Float>
                 if p.colorize {
-                    hsl.x = p.hue / 360
-                    hsl.y = clamp(p.saturation / 100, 0, 1)
-                    hsl.z = luma(c)
+                    let light = p.usesEarlierFormula ? luma(c) : (c.max() + c.min()) * 0.5
+                    hsl = SIMD3(p.hue / 360, clamp(p.saturation / 100, 0, 1), light)
                 } else {
+                    hsl = toHSL(c)
                     hsl.x += p.hue / 360
                     hsl.y = saturate(hsl.y, p.saturation / 100)
                 }
@@ -200,7 +244,8 @@ public enum AdjustmentMath {
                 var change = SIMD3<Float>.zero
                 for i in weights.indices where weights[i] > 0 {
                     let a = adjustments[i]
-                    var delta = (1 - a.rgb) * (1 - a.w) - 1
+                    // Black adds to the inks, and a color's own amount strengthens what it adds.
+                    var delta = p.usesEarlierFormula ? (1 - a.rgb) * (1 - a.w) - 1 : (-1 - a.rgb) * a.w - a.rgb
                     if !p.absolute { delta *= 1 - c }
                     let limit = weights[i]
                     change += simd_clamp(delta * limit, -c * limit, (1 - c) * limit)
@@ -395,6 +440,13 @@ public enum AdjustmentMath {
 
     private static func saturate(_ value: Float, _ amount: Float) -> Float {
         clamp(value + value * amount, 0, 1)
+    }
+
+    /// The saturation of Hue/Saturation. A positive amount divides what is missing to full strength out of it, so 1 saturates
+    /// every color completely. Neutral colors stay neutral.
+    private static func intensify(_ value: Float, _ amount: Float) -> Float {
+        guard amount > 0, value > 0 else { return saturate(value, amount) }
+        return amount < 1 ? min(value / (1 - amount), 1) : 1
     }
 
     private static func hueRangeWeight(_ hue: Float, bounds: SIMD4<Float>) -> Float {

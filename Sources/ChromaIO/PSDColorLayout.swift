@@ -4,12 +4,16 @@ import PrismColorApple
 
 /// The channel ordering and file encoding for a PSD color mode.
 struct PSDColorLayout: Sendable {
+    let fixedResolution: UInt32
+    var resolution: Double { Double(fixedResolution) / 65536 }
     let mode: ColorMode
     let depth: Int
     let lab: LabConversion?
     let gray: GrayWorkingSpace?
 
     init(document: Document, options: ExportOptions) throws {
+        let ppi = document.resolution.isFinite && document.resolution > 0 ? document.resolution : 72
+        fixedResolution = UInt32(clamp((ppi * 65536).rounded(), 1, Double(UInt32.max)))
         mode = document.colorMode
         gray = document.colorProfile.graySpace
         depth = options.sixteenBit && mode.supportedDepths.contains(.sixteen) && document.bitDepth == .eight

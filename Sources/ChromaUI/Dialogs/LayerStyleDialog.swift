@@ -52,9 +52,10 @@ struct LayerStyleEffectList: View {
     @FocusState private var focused: Bool
 
     var body: some View {
+        let reasons = editor.reasons, page = editor.page(given: reasons)
         VStack(alignment: .leading, spacing: 0) {
             EffectListRow(title: LayerStylePage.blending.title, checkbox: nil,
-                          isSelected: editor.page == .blending) { editor.page = .blending }
+                          isSelected: page == .blending) { editor.page = .blending }
             Rectangle().fill(Theme.line).frame(height: 1)
                 .padding(.vertical, Theme.space1)
                 .padding(.horizontal, Theme.space2)
@@ -64,8 +65,8 @@ struct LayerStyleEffectList: View {
                                   editor.setEnabled(k, on)
                                   if on { editor.page = .effect(k) }
                               }),
-                              isSelected: editor.page == .effect(k)) { editor.page = .effect(k) }
-                    .disabled(because: editor.problem(with: k))
+                              isSelected: page == .effect(k)) { editor.page = .effect(k) }
+                    .disabled(because: editor.problem(with: k, given: reasons))
             }
             Spacer(minLength: 0)
         }
@@ -190,22 +191,23 @@ struct LayerStylePane: View {
     @Bindable var editor: LayerStyleEditor
 
     var body: some View {
+        let reasons = editor.reasons, page = editor.page(given: reasons)
         VStack(alignment: .leading, spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.space4) {
-                    Text(editor.page.title).font(Theme.textHeading).foregroundStyle(Theme.fg)
+                    Text(page.title).font(Theme.textHeading).foregroundStyle(Theme.fg)
                         .accessibilityAddTraits(.isHeader)
-                    switch editor.page {
+                    switch page {
                     case .blending: BlendingOptionsEditor(editor: editor)
                     case .effect(let k): EffectSettingsEditor(editor: editor, kind: k)
                     }
                 }
                 .padding(.trailing, Theme.space3)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .id(editor.page)
+                .id(page)
             }
             .scrollIndicators(.automatic)
-            if case .effect(let k) = editor.page {
+            if case .effect(let k) = page {
                 Rectangle().fill(Theme.line).frame(height: 1)
                 HStack(spacing: Theme.space2) {
                     Button("Make Default") { editor.makeDefault(k) }
@@ -216,7 +218,7 @@ struct LayerStylePane: View {
                         .help("Go back to the saved default settings for \(k.displayName)")
                     Spacer()
                 }
-                .disabled(because: k == .patternOverlay ? editor.patternProblem : editor.problem(with: k))
+                .disabled(because: k == .patternOverlay ? editor.patternProblem(given: reasons) : editor.problem(with: k, given: reasons))
                 .padding(.top, Theme.space2)
             }
         }

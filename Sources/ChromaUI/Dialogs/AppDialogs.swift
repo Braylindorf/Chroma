@@ -17,8 +17,8 @@ struct ExportDepth: Equatable {
 
     /// `depth` is the document's, and `requested` is what the person last chose for a format that offers the choice.
     init(_ format: ExportFormat, depth: BitDepth, requested: Bool) {
-        // TIFF and PSD widen 8 bits on request and otherwise keep the document's depth.
-        let keepsDepth = format == .chroma || (depth != .eight && (format == .tiff || format == .psd))
+        // TIFF, PSD and PSB widen 8 bits on request and otherwise keep the document's depth.
+        let keepsDepth = format == .chroma || (depth != .eight && (format == .tiff || format.isPSD))
         if format == .exr {
             isSixteenBit = requested
             fixedReason = nil
@@ -28,7 +28,7 @@ struct ExportDepth: Equatable {
         } else if keepsDepth {
             isSixteenBit = depth == .sixteen
             fixedReason = "\(format.displayName) keeps this document's \(depth.rawValue) bit\(depth == .one ? "" : "s") per channel."
-        } else if format == .png || format == .tiff || format == .psd || format == .avif {
+        } else if format == .png || format == .tiff || format.isPSD || format == .avif {
             isSixteenBit = requested
             fixedReason = nil
         } else {
@@ -39,6 +39,10 @@ struct ExportDepth: Equatable {
 }
 
 extension ExportFormat {
+    var panelType: UTType? {
+        SaveFormat(rawValue: rawValue)?.type ?? imageIODestinationType ?? UTType(filenameExtension: fileExtension)
+    }
+
     /// Why Scale can't change the file. Nil when it can.
     func scaleReason(in mode: ColorMode) -> String? {
         if isLayered { return "\(displayName) saves at full size." }
@@ -77,6 +81,7 @@ struct ExportDialog: View {
                 ChromaMenuPicker(label: "Format", selection: $format) {
                     ForEach(ExportFormat.allCases.filter { $0.unavailableReason(in: doc.colorMode) == nil }) { Text($0.displayName).tag($0) }
                 }
+                .help("Choose PSB for files larger than 2 GiB.")
                 NumericSliderRow(label: "Quality", value: $quality, range: 0...100, unit: "%",
                                  help: "Higher quality preserves more detail and makes a larger file.")
                     .disabled(because: format.supportsQuality ? nil : "\(format.displayName) has no quality setting.")
@@ -163,8 +168,7 @@ struct ExportDialog: View {
         }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "\(session.displayName).\(format.fileExtension)"
-        if let t = format == .chroma ? DocumentIO.chromaType
-            : format.imageIODestinationType ?? UTType(filenameExtension: format.fileExtension) {
+        if let t = format.panelType {
             panel.allowedContentTypes = [t]
         }
         panel.canCreateDirectories = true
@@ -182,18 +186,18 @@ struct ExportDialog: View {
         let options = opts
         isExporting = true
         error = nil
-        session.showMessage("Exporting “\(url.lastPathComponent)”…")
+        panel.orderOut(nil)
+        let file = FileRecord(url)
         session.afterPendingToolEdits {
-            let doc = session.document
-            Task {
-                let result = await DocumentActions.runExport(format: format) {
-                    try DocumentActions.exportDocument(doc, format: format, options: options, to: url)
-                }
+            DocumentActions.exportCopy(from: session, document: session.document, to: url, replacing: file,
+                                       format: format, options: options) { url, result in
                 isExporting = false
                 switch result {
                 case .success:
                     session.showMessage("Exported “\(url.lastPathComponent)”")
                     close()
+                case .failure(is DocumentActions.WriteCancelled):
+                    session.showMessage("“\(url.lastPathComponent)” wasn't exported")
                 case .failure(let failure):
                     session.showMessage("Couldn't export “\(url.lastPathComponent)”")
                     error = failure.localizedDescription

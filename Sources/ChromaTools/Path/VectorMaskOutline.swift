@@ -9,7 +9,7 @@ final class VectorMaskOutlineEditor {
     private struct Edit {
         let layer: LayerID
         let original: VectorMask
-        let revision: Int
+        var revision: Int
         var draft: VectorPath
         /// The mask the layer holds, and the outline it was made from.
         var shown: VectorMask
@@ -34,6 +34,10 @@ final class VectorMaskOutlineEditor {
         edit = Edit(layer: layer, original: mask, revision: ctx.structureRevision, draft: outline, shown: mask, shownDraft: outline)
         context = ctx
         return true
+    }
+
+    func groupDisclosureDidChange(from previous: Int, to revision: Int) {
+        if edit?.revision == previous { edit?.revision = revision }
     }
 
     /// Shows the edited mask when it is ready.
@@ -96,13 +100,16 @@ final class VectorMaskOutlineEditor {
         return true
     }
 
-    /// Puts back the mask the edit began with.
+    /// Puts back the mask the edit began with, or the current step's when that changed during the edit: a step recorded
+    /// meanwhile holds the mask on show.
     func cancel(_ ctx: any ToolContext) {
         preview.cancel()
         guard let edit else { return }
         defer { self.edit = nil }
         guard edit.shown.revision != edit.original.revision, holdsEdit(edit, ctx) else { return }
-        ctx.document.updateLayer(edit.layer) { $0.vectorMask = edit.original }
-        invalidate(edit.shown, edit.original, ctx)
+        let mask = edit.revision == ctx.structureRevision ? edit.original
+            : ctx.committedDocument.layer(edit.layer)?.vectorMask ?? edit.original
+        ctx.document.updateLayer(edit.layer) { $0.vectorMask = mask }
+        invalidate(edit.shown, mask, ctx)
     }
 }

@@ -20,6 +20,23 @@ import Testing
         return try #require(reopened)
     }
 
+    @Test(arguments: [8_000, 8_001])
+    func layerCountIncludesGroupsOnce(count: Int) {
+        let layers = (1...count).map { Layer.pixels("Layer \($0)") }
+        let grouped = [Layer.group("Group", children: Array(layers.dropFirst()))]
+        for tree in [layers, grouped] {
+            #expect(DocumentIO.psdSaveLosses(in: document(tree)) == (count > 8_000 ? [.layerCount] : []))
+        }
+    }
+
+    @Test(arguments: [10, 11, 48])
+    func nestedGroupWarning(depth: Int) {
+        var tree = [Layer.pixels("Top")]
+        for index in 0..<depth { tree = [.group("Group \(index)", children: tree)] }
+        tree[0].isVisible = false
+        #expect(DocumentIO.psdSaveLosses(in: document(tree)) == (depth > 10 ? [.groupDepth] : []))
+    }
+
     @Test func layersThatReopenAsTheyAreLoseNothing() {
         let layers = [Layer.pixels("Pixels"), .group("Group", children: [.pixels("Inside")]),
                       Layer(name: "Color", content: .solidColor(.black)),
@@ -27,6 +44,27 @@ import Testing
                       Layer(name: "Invert", content: .adjustment(.invert)),
                       Layer(name: "Curves", content: .adjustment(.curves(CurvesParams())))]
         #expect(DocumentIO.psdSaveLosses(in: document(layers)).isEmpty)
+    }
+
+    @Test func effectsThatFollowATranslucentColorAreListed() {
+        var styles = [LayerStyle](repeating: LayerStyle(), count: 8)
+        styles[0].colorOverlay = ColorOverlayEffect()
+        styles[1].bevelEmboss = BevelEmbossEffect()
+        styles[2].dropShadow = DropShadowEffect()
+        styles[3].innerShadow = InnerShadowEffect()
+        styles[4].outerGlow = OuterGlowEffect()
+        styles[5].innerGlow = InnerGlowEffect()
+        styles[6].satin = SatinEffect()
+        styles[7].stroke = StrokeEffect()
+        for (index, style) in styles.enumerated() {
+            for (alpha, isOn) in [(Float(0), true), (0.5, true), (1, true), (0.5, false)] {
+                var layer = Layer(name: "Color", content: .solidColor(RGBA(r: 1, g: 0, b: 0, a: alpha)))
+                layer.style = style
+                layer.style?.isEnabled = isOn
+                let loses = index > 0 && alpha == 0.5 && isOn
+                #expect(DocumentIO.psdSaveLosses(in: document([layer, layer])) == (loses ? [.translucentFills] : []), "\(index), \(alpha), \(isOn)")
+            }
+        }
     }
 
     @Test func textShapesAndUnsupportedAdjustmentsAreListedOnce() {

@@ -79,6 +79,13 @@ package final class GrayWorkingSpace: Sendable {
         return .sampled(light.map { UInt16((clamp($0, 0, 1) * 65535).rounded()) })
     }
 
+    package static func carrier(curve: ToneCurve, origin: WorkingColorProfile.Origin,
+                                intentionallyUntagged: Bool = false) throws -> WorkingColorProfile {
+        let rgb = try ICCWriter.rgb(encoding.get(), red: curve, green: curve, blue: curve,
+                                    description: "Chroma Gray RGB Carrier", copyright: "Chroma")
+        return try WorkingColorProfile(bytes: rgb.bytes, origin: origin, intentionallyUntagged: intentionallyUntagged)
+    }
+
     init(_ gray: AppleProfile) throws {
         let curve: ToneCurve
         if !gray.profile.tagSignatures.contains(where: { $0.hasPrefix("A2B") || $0.hasPrefix("D2B") }),
@@ -88,9 +95,7 @@ package final class GrayWorkingSpace: Sendable {
         } else {
             curve = try Self.neutralCurve(of: gray)
         }
-        let rgb = try ICCWriter.rgb(Self.encoding.get(), red: curve, green: curve, blue: curve,
-                                    description: "Chroma Gray RGB Carrier", copyright: "Chroma")
-        carrier = try WorkingColorProfile(bytes: rgb.bytes, origin: .assumed)
+        carrier = try Self.carrier(curve: curve, origin: .assumed)
         projection = try Transform(from: carrier.apple, to: gray)
         let srgb = WorkingColorProfile.sRGB.apple
         if let preferred = try? (Transform(from: srgb, to: gray, options: Self.colorMatching),

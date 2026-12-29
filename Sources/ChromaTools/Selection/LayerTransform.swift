@@ -148,6 +148,8 @@ public struct TransformRepeat: Sendable {
 
 enum TransformTarget {
     case interactive, perspective, warp, permutation, canvasFlip
+    /// Move's whole-pixel placement of whole layers, in every color mode.
+    case move
 
     init(_ mode: TransformMode?) {
         self = mode == .warp ? .warp : mode?.usesProjectiveCorners == true ? .perspective : .interactive

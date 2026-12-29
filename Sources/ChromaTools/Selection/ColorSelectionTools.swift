@@ -83,6 +83,8 @@ final class QuickSelectionTool: Tool {
     private let work = SelectionWork()
 
     var hasPendingState: Bool { !strokes.isEmpty }
+    /// Whether a stroke is under the pointer.
+    var isStroking: Bool { strokes.last?.released == false }
 
     func cursor(_ ctx: any ToolContext) -> ToolCursor {
         .brush(diameter: diameter(ctx.options.selection.quickSelectionDiameter))

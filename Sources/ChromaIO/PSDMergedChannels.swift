@@ -4,19 +4,20 @@ import Foundation
 /// PSD stores the merged image in plane order. Spool compressed rows while the GPU
 /// provides bands, then copy the planes behind one row-size table.
 final class PSDMergedChannels {
-    private let directory: URL
     private let large: Bool
     private let rle: Bool
     private var planes: [FileHandle] = []
     private var tables: [Data]
+    private var planeSizes: [Int]
     private var zipPlanes: [FileHandle] = []
     private var zipWriters: [PSDZIP.Writer] = []
     private let colorCount: Int
     private(set) var hasAlpha = false
 
-    convenience init(_ source: any CompositeBandSource, layout: PSDColorLayout, large: Bool, matte: Bool) throws {
+    convenience init(_ source: any CompositeBandSource, layout: PSDColorLayout, large: Bool, matte: Bool,
+                     scratch: URL = FileManager.default.temporaryDirectory) throws {
         let width = source.size.width
-        try self.init(width: width, layout: layout, large: large)
+        try self.init(width: width, layout: layout, large: large, scratch: scratch)
         let channels = planes.count
         var y = 0
         while y < source.size.height {
@@ -41,19 +42,22 @@ final class PSDMergedChannels {
                         }
                     }
                 }
+                // Only color planes are certain until we see the first transparent pixel.
+                // Stop spooling once even those known bytes exceed the ceiling.
+                try PSDSizeLimit.check(UInt64(mergedSize), large: large)
                 y = band.rows.upperBound
             }
         }
     }
 
-    convenience init(labLayer bounds: IntRect, layout: PSDColorLayout, large: Bool,
+    convenience init(labLayer bounds: IntRect, layout: PSDColorLayout, large: Bool, startingAt offset: UInt64,
                      pixel: (Int, Int) -> RGBA) throws {
         guard let transform = layout.lab else { throw IOError.writeFailed("missing Lab channel conversion") }
         let width = bounds.width
         try self.init(width: width, layout: layout, large: large)
         if layout.depth >= 16 {
-            for i in planes.indices {
-                zipPlanes.append(try openPlane("zip-\(i)"))
+            for _ in planes.indices {
+                zipPlanes.append(try Self.openPlane(in: FileManager.default.temporaryDirectory))
                 zipWriters.append(PSDZIP.Writer())
             }
         }
@@ -74,33 +78,43 @@ final class PSDMergedChannels {
                     try zipWriters[plane].append(block, to: zipPlanes[plane])
                 }
             }
+            // A Lab layer spools all channels together. Either encoding can win per plane.
+            if !large {
+                let bytes = planes.indices.reduce(0) { total, plane in
+                    let legacy = 2 + tables[plane].count + planeSizes[plane]
+                    if zipPlanes.isEmpty { return total + legacy }
+                    return total + min(legacy, PSDZIP.Writer.overhead + zipWriters[plane].payloadCount)
+                }
+                try PSDSizeLimit.check(offset + UInt64(bytes), large: large)
+            }
         }
     }
 
-    private func openPlane(_ name: String) throws -> FileHandle {
-        let url = directory.appendingPathComponent(name)
-        guard FileManager.default.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+    /// Remove the name before writing any image data. The last close, even at process exit,
+    /// releases the space without touching any other writer's channels.
+    private static func openPlane(in scratch: URL) throws -> FileHandle {
+        var path = Array(scratch.appendingPathComponent("chroma-psd-XXXXXX").path.utf8CString)
+        let fd = mkstemp(&path)
+        guard fd >= 0 else {
             throw IOError.writeFailed("could not create a temporary PSD channel")
         }
-        return try FileHandle(forUpdating: url)
+        guard unlink(path) == 0 else {
+            close(fd)
+            throw IOError.writeFailed("could not unlink a temporary PSD channel")
+        }
+        return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     }
 
-    private init(width: Int, layout: PSDColorLayout, large: Bool) throws {
+    private init(width: Int, layout: PSDColorLayout, large: Bool, scratch: URL = FileManager.default.temporaryDirectory) throws {
         self.large = large
         colorCount = layout.colorCount
         let channels = colorCount + (layout.storesAlpha ? 1 : 0)
+        planeSizes = Array(repeating: 0, count: channels)
         tables = [Data](repeating: Data(), count: channels)
         let rowBytes = layout.rowBytes(width)
         rle = PSDChannelWriter.usesRLE(rowBytes: rowBytes, large: large)
-        directory = FileManager.default.temporaryDirectory.appendingPathComponent("chroma-psd-\(UUID())")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-        do {
-            for i in 0..<channels {
-                planes.append(try openPlane(String(i)))
-            }
-        } catch {
-            cleanUp()
-            throw error
+        for _ in 0..<channels {
+            planes.append(try Self.openPlane(in: scratch))
         }
     }
 
@@ -114,6 +128,7 @@ final class PSDMergedChannels {
                     if large { tables[plane].appendBE(UInt32(length)) }
                     else { tables[plane].appendBE(UInt16(length)) }
                 }
+                planeSizes[plane] += block.bytes.count
                 try planes[plane].write(contentsOf: block.bytes)
             }
         }
@@ -123,26 +138,32 @@ final class PSDMergedChannels {
     func writePlane(_ index: Int, to file: FileHandle) throws -> Int {
         let start = try file.offset()
         if !zipPlanes.isEmpty {
-            let legacySize = 2 + tables[index].count + Int(try planes[index].seekToEnd())
+            let legacySize = 2 + tables[index].count + planeSizes[index]
             let size = PSDZIP.Writer.overhead + zipWriters[index].payloadCount
             if size <= legacySize {
+                try PSDSizeLimit.check(start + UInt64(size), large: large)
                 try file.write(contentsOf: PSDZIP.Writer.header)
                 try copyPlane(zipPlanes[index], to: file)
                 try file.write(contentsOf: zipWriters[index].trailer)
                 return size
             }
         }
+        try PSDSizeLimit.check(start + UInt64(2 + tables[index].count + planeSizes[index]), large: large)
         try file.write(contentsOf: compressionHeader)
         try file.write(contentsOf: tables[index])
         try copyPlane(planes[index], to: file)
         return Int(try file.offset() - start)
     }
 
-    deinit { cleanUp() }
+    private var mergedSize: Int {
+        let count = colorCount + (hasAlpha ? 1 : 0)
+        return (0..<count).reduce(2) { $0 + tables[$1].count + planeSizes[$1] }
+    }
 
     func write(to file: FileHandle) throws {
-        try file.write(contentsOf: compressionHeader)
         let count = colorCount + (hasAlpha ? 1 : 0)
+        try PSDSizeLimit.check(file.offset() + UInt64(mergedSize), large: large)
+        try file.write(contentsOf: compressionHeader)
         for table in tables.prefix(count) {
             try file.write(contentsOf: table)
         }
@@ -156,11 +177,6 @@ final class PSDMergedChannels {
         while let data = try plane.read(upToCount: 1024 * 1024), !data.isEmpty {
             try file.write(contentsOf: data)
         }
-    }
-
-    private func cleanUp() {
-        for plane in planes + zipPlanes { try? plane.close() }
-        try? FileManager.default.removeItem(at: directory)
     }
 
     // Worker jobs only read these rows and join before the band's storage can be reused.

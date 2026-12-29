@@ -7,7 +7,7 @@ extension Document {
         }
         guard layer.mask != nil else { return "The layer has no mask." }
         if let reason = InkOperation.maskApplication.reason(mode: colorMode, depth: bitDepth) { return reason }
-        guard layer.locks.contains(.pixels) || layer.locks.contains(.transparency) else { return nil }
+        guard layer.locks.preventsCoverageChange else { return nil }
         if colorMode == .cmyk { return CMYKDocumentError.lockedMaskApplication.errorDescription }
         return "Unlock pixels and transparency to change the layer mask."
     }

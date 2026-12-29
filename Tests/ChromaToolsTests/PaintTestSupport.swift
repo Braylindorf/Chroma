@@ -17,6 +17,9 @@ final class MockToolContext: ToolContext {
     private(set) var actions: [String] = []
     private(set) var messages: [String] = []
     private(set) var dirty: [IntRect?] = []
+    private(set) var paintTimestamps: [Double] = []
+    var supportsBrushPreview = false
+    private(set) var previewTimestamps: [Double] = []
     private(set) var overlayInvalidations = 0
     private(set) var reverts = 0
     private(set) var composites = 0
@@ -52,6 +55,15 @@ final class MockToolContext: ToolContext {
     func invalidate(_ documentRect: IntRect?) {
         dirty.append(documentRect)
         if mirrorsRenderer { displayedDocument = document }
+    }
+
+    func invalidatePaint(_ rect: IntRect, timestamp: Double) {
+        paintTimestamps.append(timestamp)
+        invalidate(rect)
+    }
+
+    func previewBrush(_ raster: RasterContent, layer: LayerID, dirty: IntRect, timestamp: Double) {
+        previewTimestamps.append(timestamp)
     }
 
     func invalidateOverlay() { overlayInvalidations += 1 }

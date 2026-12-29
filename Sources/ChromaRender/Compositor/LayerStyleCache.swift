@@ -7,7 +7,7 @@ final class LayerStyleCache {
     struct Dependency: Equatable {
         let layer: LayerSignature
         let versions: [TileCoord: UInt64]
-        let wordMask: Bool
+        let exact: Bool
         let maskRevision: UInt64?
         let vectorMaskRevision: UInt64?
         let transformRevision: UInt64?
@@ -23,8 +23,10 @@ final class LayerStyleCache {
     struct Geometry {
         let source: CompositePlane
         let masks: (any MTLTexture)?
+        /// Content stored separately only when its transparency doesn't shape the effects.
+        var paint: CompositePlane? = nil
         var residency: [Metal4Residency.Lease] = []
-        var bytes: Int { source.texture.allocatedSize + (masks?.allocatedSize ?? 0) }
+        var bytes: Int { source.texture.allocatedSize + (masks?.allocatedSize ?? 0) + (paint?.texture.allocatedSize ?? 0) }
     }
 
     struct Fill {
@@ -35,7 +37,8 @@ final class LayerStyleCache {
 
     struct PatternKey: Hashable {
         let pixels: PatternFillPixels
-        let level: Int
+        let first: PatternFillSource
+        let second: PatternFillSource
     }
 
     struct PatternBuffers {
@@ -162,7 +165,7 @@ final class LayerStyleCache {
                         activeFills.insert(id)
                     }
                 }
-                if node.includesLayer, layer.kind != .adjustment, var style = layer.style, style.hasVisibleEffects {
+                if node.includesLayer, layer.kind != .adjustment, var style = layer.style, style.drawsEffects {
                     if let overlay = style.patternOverlay, overlay.linkWithLayer,
                        let preview = node.transform, !preview.isIdentity, preview.source.selection == nil,
                        let affine = preview.vectorAffine {
@@ -250,6 +253,12 @@ final class LayerStyleCache {
 
     private func contentBounds(_ node: RenderLayer, measured: inout Set<LayerID>) -> IntRect? {
         let layer = node.layer
+        if !layer.transparencyShapesLayer, parameters[layer.id] != nil { return documentBounds }
+        if layer.vectorMask == nil, !layer.vectorMaskHidesEffects,
+           let shape = node.transformedEffectShapeMask ?? layer.effectShapeMask,
+           shape.affectsCoverage, parameters[layer.id] != nil {
+            return shape.effectiveOutside == 0 ? shape.effectiveBounds : documentBounds
+        }
         if node.hasTransformedRaster, let transform = node.transform {
             let remainder = transform.source.remainder
             return transform.bounds.union(remainder?.surface.allocatedBounds?.offset(by: remainder?.offset ?? .zero) ?? .zero)
@@ -279,13 +288,15 @@ final class LayerStyleCache {
         if let board = layer.artboard, board.background.color.a > 0 { return board.rect.intersection(documentBounds) }
         var bounds: IntRect?
         var base: IntRect?
-        for child in node.children {
+        for (index, child) in node.children.enumerated() {
             var childBounds: IntRect?
             // Match CompositePass. Fill affects only the content of a styled child.
             // A skipped base must still reset the clipping chain below.
             let style = parameters[child.layer.id].flatMap { $0.effects.isEmpty ? nil : $0 }
             let opacity = child.layer.opacity * (style == nil ? child.layer.fillOpacity : 1)
-            if child.isDrawn && (!child.includesLayer || opacity > 0) {
+            // Its clips can show without the content.
+            let onlyClips = opacity <= 0 && child.layer.opacity > 0 && child.layer.separatesClippedLayers
+            if child.isDrawn && (!child.includesLayer || opacity > 0 || onlyClips) {
                 childBounds = contentBounds(child, measured: &measured)
                 if child.includesLayer {
                     if let style {
@@ -298,10 +309,13 @@ final class LayerStyleCache {
                     }
                 }
             }
-            if child.clipsToBase {
+            // The first child has no base, even with a clipping flag.
+            if child.clipsToBase && index > 0 {
                 childBounds = childBounds.flatMap { rect in base.map { $0.intersection(rect) } }
             } else {
-                base = childBounds
+                base = !child.layer.transparencyShapesLayer && child.layer.separatesClippedLayers && child.isDrawn && child.layer.opacity > 0
+                    ? maskedBounds(documentBounds, of: child, shaping: nil) : childBounds
+                if onlyClips { childBounds = nil }
             }
             bounds = bounds.union(childBounds)
         }
@@ -326,7 +340,9 @@ final class LayerStyleCache {
                 ? node.transform?.linkedMaskAdjustments.coverage(Double(mask.defaultValue) / 255) : mask.effectiveOutside
             if outside == 0 { bounds = node.transform?.linkedMaskDrawingBounds ?? mask.effectiveBounds }
         }
-        if shaping == nil || shaping == !layer.vectorMaskHidesEffects, let mask = node.transformedVectorMask ?? layer.vectorMask,
+        if shaping == nil || shaping == !layer.vectorMaskHidesEffects,
+           let mask = node.transformedVectorMask ?? layer.vectorMask
+               ?? (shaping == true && parameters[layer.id] != nil && !layer.vectorMaskHidesEffects ? node.transformedEffectShapeMask ?? layer.effectShapeMask : nil),
            mask.affectsCoverage, mask.effectiveOutside == 0 {
             bounds = bounds.map { $0.intersection(mask.effectiveBounds) } ?? mask.effectiveBounds
         }
@@ -347,7 +363,8 @@ final class LayerStyleCache {
                 }
             }
             let pixel = layer.mask.flatMap { $0.isEnabled && (!root || !layer.layerMaskHidesEffects) ? $0 : nil }
-            let vector = layer.vectorMask.flatMap { $0.affectsCoverage && (!root || !layer.vectorMaskHidesEffects) ? $0 : nil }
+            let activeVector = layer.vectorMask ?? (root && parameters[layer.id] != nil && !layer.vectorMaskHidesEffects ? layer.effectShapeMask : nil)
+            let vector = activeVector.flatMap { $0.affectsCoverage && (!root || !layer.vectorMaskHidesEffects) ? $0 : nil }
             var signature = LayerSignature(layer)
             if root {
                 // Only the root blends after lookup. Child appearance is baked into the group's source.
@@ -355,6 +372,8 @@ final class LayerStyleCache {
                 signature.fillOpacity = 1
                 signature.mode = .normal
                 signature.isClippingMask = false
+                signature.blendsClippedLayersAsGroup = true
+                signature.blendsInteriorEffectsAsGroup = false
                 if layer.layerMaskHidesEffects {
                     signature.maskOrigin = nil
                     signature.maskSize = nil
@@ -364,8 +383,10 @@ final class LayerStyleCache {
                 }
                 if layer.vectorMaskHidesEffects { signature.vectorMaskAdjustments = nil }
             }
-            // A word mask selects Float32 scratch even when applied at the final blend.
-            result.append(Dependency(layer: signature, versions: versions, wordMask: layer.mask?.is16Bit == true,
+            // Match CompositePass. A word mask or an exact raster anywhere in the root selects Float32 scratch, even when it is
+            // hidden or applied at the final blend.
+            let exact = layer.mask?.is16Bit == true || root && (layer.containsExact16BitRaster || layer.contains16BitLayerMask)
+            result.append(Dependency(layer: signature, versions: versions, exact: exact,
                                      maskRevision: pixel?.coverageRevision(in: grid.documentRect(sampled)),
                                      vectorMaskRevision: vector?.revision,
                                      transformRevision: node.transform?.revision,

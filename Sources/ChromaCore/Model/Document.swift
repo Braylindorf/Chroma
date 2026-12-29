@@ -14,8 +14,12 @@ public struct Guide: Codable, Sendable, Hashable, Identifiable {
 /// which is what makes history snapshots and live previews simple.
 public struct Document: Sendable {
     public var size: IntSize
-    /// Pixels per inch (metadata, used by Image Size and export).
-    public var resolution: Double
+    /// Pixels per inch for Image Size and export. Changing the shared value sets both print axes.
+    public var resolution: Double {
+        didSet { if resolution != oldValue { printResolution = nil } }
+    }
+    /// Separate print densities and display units, when a file specifies more than a single ppi.
+    package var printResolution: PrintResolution?
     /// Descriptive metadata imported with the photo and shared by document snapshots.
     public var photoMetadata: PhotoMetadata?
     public var colorProfile: WorkingColorProfile
@@ -121,11 +125,24 @@ public struct Document: Sendable {
     public func indexPath(of id: LayerID) -> [Int]? { Self.find(id, in: layers) }
 
     private static func find(_ id: LayerID, in list: [Layer]) -> [Int]? {
-        for (i, l) in list.enumerated() {
-            if l.id == id { return [i] }
-            if let kids = l.children, let sub = find(id, in: kids) { return [i] + sub }
+        var parents: [(siblings: [Layer], index: Int)] = []
+        var siblings = list
+        var index = 0
+        while true {
+            if index == siblings.count {
+                guard let parent = parents.popLast() else { return nil }
+                siblings = parent.siblings
+                index = parent.index + 1
+            } else if siblings[index].id == id {
+                return parents.map(\.index) + [index]
+            } else if let children = siblings[index].children, !children.isEmpty {
+                parents.append((siblings, index))
+                siblings = children
+                index = 0
+            } else {
+                index += 1
+            }
         }
-        return nil
     }
 
     public func layer(_ id: LayerID) -> Layer? {
@@ -151,7 +168,7 @@ public struct Document: Sendable {
     /// Reason to disable destructive operations whose working representation loses exact samples.
     public var exact16BitEditingUnavailableReason: String? {
         let exact = pixelFormat == .rgba16u || containsExact16BitRasters
-            || (colorMode != .cmyk && layerTree.contains { $0.layer.mask?.is16Bit == true })
+            || (colorMode != .cmyk && bitDepth != .thirtyTwo && layerTree.contains { $0.layer.mask?.is16Bit == true })
         return exact ? PixelFormat.exact16BitEditingUnavailableReason : nil
     }
 
@@ -230,7 +247,26 @@ public struct Document: Sendable {
     private static func update(_ list: inout [Layer], path: ArraySlice<Int>, _ body: (inout Layer) throws -> Void) rethrows {
         let i = path.first!
         if path.count == 1 { try body(&list[i]); return }
-        try list[i].withChildren { kids in try update(&kids, path: path.dropFirst(), body) }
+        if path.count <= 8 {
+            try list[i].withChildren { kids in try update(&kids, path: path.dropFirst(), body) }
+            return
+        }
+        // Move sibling arrays out and back, retaining unique storage even on a throwing edit.
+        var parents: [[Layer]] = []
+        for index in path.dropLast() {
+            var children: [Layer] = []
+            list[index].withChildren { swap(&$0, &children) }
+            parents.append(list)
+            list = children
+        }
+        defer {
+            for index in path.dropLast().reversed() {
+                var parent = parents.removeLast()
+                parent[index].withChildren { swap(&$0, &list) }
+                list = parent
+            }
+        }
+        try body(&list[path.last!])
     }
 
     /// Mutates the sibling array that contains the given index path's last element.

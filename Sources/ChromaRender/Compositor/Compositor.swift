@@ -166,11 +166,11 @@ public final class Compositor: @unchecked Sendable {
     }
 
     /// Compare in stack order and replace only the signatures that changed.
-    private func updateStructure(_ document: Document) -> Bool {
+    private func updateStructure(_ document: Document, exposesBackground: Bool) -> Bool {
         var changed = false
         var index = 0
         LayerTreeStack.visit(document.layers) { layer in
-            let signature = LayerSignature(layer, light: document.globalLight).compositeStructure
+            let signature = LayerSignature(layer, light: document.globalLight, isExposed: index == 0 && exposesBackground).compositeStructure
             if index == previousStructure.count {
                 previousStructure.append(signature)
                 changed = true
@@ -196,8 +196,8 @@ public final class Compositor: @unchecked Sendable {
 
         if lastCommand?.failed == true { purgeCaches() }
         do {
-            let structureChanged = updateStructure(document)
             let plan = RenderLayer.plan(document)
+            let structureChanged = updateStructure(document, exposesBackground: plan.first?.isExposed == true)
             let alignmentChanged = layerStyles.prepare(plan, canvas: document.bounds, light: document.globalLight,
                                                        scopeChanged: false)
             // Effects reach beyond their layer's pixels: a changed tile repaints its halo.
@@ -247,21 +247,31 @@ public final class Compositor: @unchecked Sendable {
 }
 
 struct RenderLayer {
-    let layer: Layer
+    var layer: Layer
     let children: [RenderLayer]
     /// An unselected ancestor keeps its children in their sibling scope without styling them.
-    let includesLayer: Bool
+    var includesLayer: Bool
 
     var transform: TransformPreview? = nil
     var transformedVectorMask: VectorMask?
+    var transformedEffectShapeMask: VectorMask? = nil
     var vectorMaskWords = false
     var adjustmentRange: AdjustmentMath.Range = .bounded
+    /// Set on a document's Background layer when a knockout above exposes it.
+    var isExposed = false
+    /// Set on a Background that a subset leaves out, and that is composited only for the knockouts that expose it.
+    var isOnlyExposed = false
 
     /// Adjustments in the plan are resolved for the document's profile, so caches compare what they will draw.
     static func plan(_ document: Document, only: Set<LayerID>? = nil, transform: TransformPreview? = nil) -> [RenderLayer] {
-        plan(document.layers, profile: document.colorProfile, only: only, transform: transform,
-             adjustmentRange: .init(pixelFormat: document.pixelFormat),
-             vectorMaskWords: document.bitDepth == .sixteen || document.bitDepth == .thirtyTwo)
+        var result = plan(document.layers, profile: document.colorProfile, only: only, transform: transform,
+                          adjustmentRange: .init(pixelFormat: document.pixelFormat),
+                          vectorMaskWords: document.bitDepth == .sixteen || document.bitDepth == .thirtyTwo)
+        if let bottom = result.first, bottom.layer.isBackgroundLayer, Layer.revealsBackground(document.layers) {
+            result[0].isExposed = true
+            (result[0].includesLayer, result[0].isOnlyExposed) = (true, !bottom.includesLayer)
+        }
+        return result
     }
 
     static func plan(_ layers: [Layer], profile: WorkingColorProfile, only: Set<LayerID>?,
@@ -282,14 +292,25 @@ struct RenderLayer {
                                                   adjustmentRange: adjustmentRange, vectorMaskWords: vectorMaskWords) : []
             let preview = layer.id == primary?.source.layerID ? primary : additional[layer.id]
             let transformedVectorMask: VectorMask?
-            if let preview, !preview.isIdentity, preview.source.selection == nil,
-               let mask = layer.vectorMask, mask.affectsCoverage, mask.isLinked {
-                transformedVectorMask = preview.warp.map { try? $0.bend(mask) } ?? mask.applying(preview.inverse.inverse)
+            let transformedEffectShapeMask: VectorMask?
+            if let preview, !preview.isIdentity, preview.source.selection == nil {
+                if let mask = layer.vectorMask, mask.affectsCoverage, mask.isLinked {
+                    transformedVectorMask = preview.warp.map { try? $0.bend(mask) } ?? mask.applying(preview.inverse.inverse)
+                } else {
+                    transformedVectorMask = nil
+                }
+                if let shape = layer.effectShapeMask, shape.affectsCoverage {
+                    transformedEffectShapeMask = preview.warp.map { try? $0.bend(shape) } ?? shape.applying(preview.inverse.inverse)
+                } else {
+                    transformedEffectShapeMask = nil
+                }
             } else {
                 transformedVectorMask = nil
+                transformedEffectShapeMask = nil
             }
             return RenderLayer(layer: resolved(layer, for: profile), children: children, includesLayer: includesLayer,
                                transform: preview, transformedVectorMask: transformedVectorMask,
+                               transformedEffectShapeMask: transformedEffectShapeMask,
                                vectorMaskWords: vectorMaskWords, adjustmentRange: adjustmentRange)
         }
     }
@@ -317,7 +338,17 @@ struct LayerSignature: Equatable {
     var opacity: Float
     var fillOpacity: Float
     var mode: BlendMode
+    var knockout: LayerKnockout
+    var transparencyShapesLayer: Bool
+    var blendsClippedLayersAsGroup: Bool
+    var blendsInteriorEffectsAsGroup: Bool
+    /// Whether this is the Background that a knockout exposes, which its position lock decides.
+    var isExposed: Bool
     var rasterOffset: IntPoint?
+    /// Set in a document made to be measured, `Document.inputOfAdjustment`.
+    var showsOnlyItself: Bool
+    var isMeasuredClipped: Bool
+    var measuredStack: MeasuredStack?
     var adjustment: Adjustment?
     var color: RGBA?
     var gradientFill: GradientFill?
@@ -331,6 +362,7 @@ struct LayerSignature: Equatable {
     var vectorMaskHidesEffects: Bool
     var maskAdjustments: MaskAdjustments?
     var vectorMaskAdjustments: MaskAdjustments?
+    var effectShapeMaskRevision: UInt64?
     var style: LayerStyle?
     var globalLight: GlobalLight?
 
@@ -342,7 +374,7 @@ struct LayerSignature: Equatable {
         return result
     }
 
-    init(_ layer: Layer, light: GlobalLight? = nil) {
+    init(_ layer: Layer, light: GlobalLight? = nil, isExposed: Bool = false) {
         id = layer.id
         kind = layer.kind
         childCount = layer.children?.count ?? 0
@@ -352,6 +384,14 @@ struct LayerSignature: Equatable {
         opacity = layer.opacity
         fillOpacity = layer.fillOpacity
         mode = layer.blendMode
+        knockout = layer.activeKnockout
+        transparencyShapesLayer = layer.transparencyShapesLayer
+        blendsClippedLayersAsGroup = layer.blendsClippedLayersAsGroup
+        blendsInteriorEffectsAsGroup = layer.blendsInteriorEffectsAsGroup
+        self.isExposed = isExposed
+        showsOnlyItself = layer.showsOnlyItself
+        isMeasuredClipped = layer.isMeasuredClipped
+        measuredStack = layer.measuredStack
         rasterOffset = layer.raster?.offset
         if case .adjustment(let value) = layer.content { adjustment = value }
         if case .solidColor(let value) = layer.content { color = value }
@@ -365,6 +405,7 @@ struct LayerSignature: Equatable {
         maskEnabled = layer.mask?.isEnabled
         maskAdjustments = layer.mask?.adjustments
         vectorMaskAdjustments = layer.vectorMask.flatMap { $0.adjustments == .standard ? nil : $0.adjustments }
+        effectShapeMaskRevision = layer.effectShapeMask.flatMap { $0.affectsCoverage ? $0.revision : nil }
         if layer.kind != .adjustment {
             style = layer.style
             if style?.hasVisibleEffects == true { globalLight = light }

@@ -51,10 +51,13 @@ final class ProjectLibrary {
     private(set) var files: [ProjectFile] = []
     /// Files whose document couldn't be found at the last check.
     private(set) var missing: Set<UUID> = []
-    /// Set when the store couldn't be read (it is kept aside, never overwritten); shown on the Start window.
+    /// Read, recovery and write errors shown on the Start window.
     private(set) var storageProblem: String?
 
     @ObservationIgnored let storeURL: URL
+    @ObservationIgnored private var canSave = true
+    /// Only outstanding lookups need a token. A newer check supersedes even a check of the same path.
+    @ObservationIgnored private var pendingLookups: [UUID: UUID] = [:]
 
     /// Application Support/<bundle id>/Projects.json, so a private-ID build (probes, previews) keeps its own.
     static var defaultStoreURL: URL {
@@ -202,7 +205,8 @@ final class ProjectLibrary {
             // Everything inside goes along to the other project.
             let inside = Set(folders.filter { isFolder($0.id, inside: id) }.map(\.id))
             for j in folders.indices where inside.contains(folders[j].id) { folders[j].projectID = loc.projectID }
-            for j in files.indices where files[j].folderID.map(inside.contains) ?? false { files[j].projectID = loc.projectID }
+            let moving = files.indices.filter { files[$0].folderID.map(inside.contains) ?? false }
+            transfer(moving, to: loc.projectID)
         }
         folders[i].projectID = loc.projectID
         folders[i].parentID = loc.folderID
@@ -243,15 +247,8 @@ final class ProjectLibrary {
         if let folderID = loc.folderID, folder(folderID)?.projectID != loc.projectID { return false }
         let f = files[i]
         if f.projectID == loc.projectID && f.folderID == loc.folderID { return false }
-        // Moving into a project that already has this document keeps one reference.
-        if f.projectID != loc.projectID, let dup = files.firstIndex(where: { $0.projectID == loc.projectID && $0.path == f.path }) {
-            files[dup].folderID = loc.folderID
-            files.remove(at: i)
-            missing.remove(id)
-        } else {
-            files[i].projectID = loc.projectID
-            files[i].folderID = loc.folderID
-        }
+        files[i].folderID = loc.folderID
+        if f.projectID != loc.projectID { transfer([i], to: loc.projectID) }
         save()
         return true
     }
@@ -266,10 +263,52 @@ final class ProjectLibrary {
     /// Points a missing document at its new location (Locate…).
     func relocate(_ id: UUID, to url: URL) {
         guard let i = files.firstIndex(where: { $0.id == id }) else { return }
-        files[i].path = url.standardizedFileURL.path
-        files[i].bookmark = Self.bookmark(for: url)
-        missing.remove(id)
+        transfer([i], to: files[i].projectID, locating: url)
         save()
+    }
+
+    /// Keep the destination project's reference at the incoming folder. Index the project once for an
+    /// entire subtree, and defer removals until all indices have been used. Locate also refreshes the
+    /// surviving reference's bookmark, even if the selected path was already in the project.
+    private func transfer(_ indices: [Int], to projectID: UUID, locating url: URL? = nil) {
+        guard !indices.isEmpty else { return }
+        let locatedPath = url?.standardizedFileURL.path
+        let paths = Set(indices.map { locatedPath ?? files[$0].path })
+        var destinations: [String: Int] = [:]
+        var discarded = Set<Int>()
+        for (i, file) in files.enumerated() where file.projectID == projectID && paths.contains(file.path) {
+            // An older library can already list this path twice. Keep its first reference.
+            if destinations[file.path] == nil { destinations[file.path] = i }
+            else { discarded.insert(i) }
+        }
+        for i in indices {
+            let file = files[i]
+            let path = locatedPath ?? file.path
+            let target = destinations[path] ?? i
+            if target != i {
+                files[target].folderID = file.folderID
+                discarded.insert(i)
+            } else {
+                files[i].projectID = projectID
+                destinations[path] = i
+            }
+            if let url {
+                pendingLookups[files[target].id] = nil
+                files[target].path = path
+                files[target].bookmark = Self.bookmark(for: url)
+                missing.remove(files[target].id)
+            }
+        }
+        if !discarded.isEmpty {
+            // Remove by position because another project can contain a row with the same stored ID.
+            var stillMissing = Set<UUID>()
+            files = files.enumerated().compactMap { i, file in
+                guard !discarded.contains(i) else { return nil }
+                if missing.contains(file.id) { stillMissing.insert(file.id) }
+                return file
+            }
+            if missing != stillMissing { missing = stillMissing }
+        }
     }
 
     // MARK: Finding documents
@@ -284,13 +323,20 @@ final class ProjectLibrary {
 
     /// Checks every document of a project off the main thread (bookmarks can touch the disk), then updates
     /// paths and the missing set.
-    func refresh(project id: UUID) async {
+    func refresh(project id: UUID, locate: @escaping @Sendable (String, Data?) async -> Lookup = ProjectLibrary.locate) async {
         let work = files.filter { $0.projectID == id }.map { ($0.id, $0.path, $0.bookmark) }
         guard !work.isEmpty else { return }
+        let token = UUID()
+        for (fileID, _, _) in work { pendingLookups[fileID] = token }
         let results = await Task.detached(priority: .utility) {
-            work.map { ($0.0, ProjectLibrary.locate(path: $0.1, bookmark: $0.2)) }
+            var results: [(UUID, Lookup)] = []
+            results.reserveCapacity(work.count)
+            for (fileID, path, bookmark) in work {
+                results.append((fileID, await locate(path, bookmark)))
+            }
+            return results
         }.value
-        apply(results)
+        apply(results.filter { pendingLookups[$0.0] == token })
     }
 
     /// The result of looking for a document.
@@ -338,6 +384,7 @@ final class ProjectLibrary {
         }
         var changed = false
         for (id, lookup) in results {
+            pendingLookups[id] = nil // Synchronous resolve also supersedes background work.
             let index = results.count == 1 ? files.firstIndex { fileID($0) == id } : indices[id]
             guard let i = index else { continue }
             switch lookup {
@@ -378,7 +425,16 @@ final class ProjectLibrary {
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: storeURL) else { return }
+        let data: Data
+        do {
+            data = try Data(contentsOf: storeURL)
+        } catch CocoaError.fileReadNoSuchFile {
+            return
+        } catch {
+            canSave = false
+            storageProblem = "Chroma couldn't read your projects. Project changes won't be saved this session. \(error.localizedDescription)"
+            return
+        }
         do {
             let store = try JSONDecoder().decode(Store.self, from: data)
             projects = store.projects
@@ -391,14 +447,19 @@ final class ProjectLibrary {
             for i in files.indices where files[i].folderID.map({ !folderIDs.contains($0) }) ?? false { files[i].folderID = nil }
         } catch {
             // Keep the unreadable file for recovery rather than overwriting it on the next save.
-            let aside = storeURL.deletingPathExtension()
-                .appendingPathExtension("unreadable-\(Int(Date().timeIntervalSince1970)).json")
-            try? FileManager.default.moveItem(at: storeURL, to: aside)
-            storageProblem = "Chroma couldn't read your projects, so it set the file aside as “\(aside.lastPathComponent)”."
+            let aside = storeURL.deletingPathExtension().appendingPathExtension("unreadable-\(UUID().uuidString).json")
+            do {
+                try FileManager.default.moveItem(at: storeURL, to: aside)
+                storageProblem = "Chroma couldn't read your projects, so it set the file aside as “\(aside.lastPathComponent)”."
+            } catch {
+                canSave = false
+                storageProblem = "Chroma couldn't set aside the unreadable projects file. Project changes won't be saved this session. \(error.localizedDescription)"
+            }
         }
     }
 
     private func save() {
+        guard canSave else { return }
         let store = Store(projects: projects, folders: folders, files: files)
         do {
             try FileManager.default.createDirectory(at: storeURL.deletingLastPathComponent(), withIntermediateDirectories: true)

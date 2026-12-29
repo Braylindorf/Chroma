@@ -1,7 +1,7 @@
 import ChromaCore
 import Foundation
 
-/// The direct TIFF route admits only unsigned, contiguous RGB and BlackIsZero gray strips and tiles.
+/// The direct TIFF route admits unsigned 16-bit RGB and BlackIsZero gray, and large Float32 RGB.
 /// Associated alpha, separate planes, other orientations and other encodings use RasterIO.
 enum Exact16TIFF {
     /// Compressed samples that can't be decoded, in a layout this reader supports.
@@ -46,9 +46,11 @@ enum Exact16TIFF {
         func scalar(_ tag: Int, default fallback: Int = 0) throws -> Int {
             try integers(tag, limit: 1)?.first ?? fallback
         }
-        guard let bits = try integers(258, limit: 64), bits.allSatisfy({ $0 == 16 }) else { return nil }
+        guard let bits = try integers(258, limit: 64) else { return nil }
+        let floating = bits.allSatisfy { $0 == 32 }
+        guard floating || bits.allSatisfy({ $0 == 16 }) else { return nil }
         let photo = try scalar(262)
-        guard photo == 1 || photo == 2 else { return nil }
+        guard photo == 2 || (!floating && photo == 1) else { return nil }
         let gray = photo == 1
         let colors = gray ? 1 : 3
         let channels = try scalar(277, default: 1)
@@ -59,15 +61,20 @@ enum Exact16TIFF {
               try scalar(274, default: 1) == 1, try scalar(284, default: 1) == 1,
               try scalar(266, default: 1) == 1, try scalar(254) == 0, fields[330] == nil,
               ![280, 281, 301, 320, 340, 341].contains(where: { fields[$0] != nil }),
-              try (integers(339).map { $0.count == channels && $0.allSatisfy { $0 == 1 } } ?? true)
+              try (integers(339).map { $0.count == channels && $0.allSatisfy { $0 == (floating ? 3 : 1) } } ?? !floating)
         else { return nil }
         let compression = try scalar(259, default: 1)
         let predictor = try scalar(317, default: 1)
-        guard [1, 5, 8, 32946].contains(compression), predictor == 1 || (predictor == 2 && compression != 1)
+        guard [1, 5, 8, 32946].contains(compression), predictor == 1 || (!floating && predictor == 2 && compression != 1)
         else { return nil }
         let size = try IntSize(width: scalar(256), height: scalar(257))
         guard !size.isEmpty, size.width <= 100_000, size.height <= 100_000 else { throw IOError.corrupt("invalid TIFF dimensions") }
-        _ = try FileIO.rasterByteCount(width: size.width, height: size.height, stride: 8)
+        if floating {
+            // Leave smaller Float32 files on the existing ImageIO path.
+            guard try RasterIO.checkFloatImport(size) else { return nil }
+        } else {
+            _ = try FileIO.rasterByteCount(width: size.width, height: size.height, stride: 8)
+        }
         let tiled = [322, 323, 324, 325].contains { fields[$0] != nil }
         let blockWidth = tiled ? try scalar(322) : size.width
         let blockHeight = tiled ? try scalar(323) : min(size.height, try scalar(278, default: size.height))
@@ -76,7 +83,7 @@ enum Exact16TIFF {
         }
         let columns = (size.width - 1) / blockWidth + 1
         let blocks = columns * ((size.height - 1) / blockHeight + 1)
-        let pixelBytes = channels * 2
+        let pixelBytes = channels * (floating ? 4 : 2)
         let blockRowBytes = blockWidth * pixelBytes
         let rowBytes = size.width * pixelBytes
         // Cache one tile row, or one decoded strip. Larger scratch layouts use ImageIO.
@@ -122,8 +129,7 @@ enum Exact16TIFF {
         }
 
         var band: [Data] = []
-        return try Exact16Rows.document(size: size, gray: gray, alpha: alpha, profile: profile, resolution: resolution,
-                                        littleEndian: little) { y in
+        func readRow(_ y: Int) throws -> Data {
             let first = y / blockHeight * columns
             let row = y % blockHeight
             if !tiled, compression == 1 {
@@ -145,5 +151,43 @@ enum Exact16TIFF {
             }
             return result
         }
+        if floating {
+            return try floatDocument(size: size, alpha: alpha, profile: profile, resolution: resolution,
+                                     little: little, row: readRow)
+        }
+        return try Exact16Rows.document(size: size, gray: gray, alpha: alpha, profile: profile, resolution: resolution,
+                                        littleEndian: little, row: readRow)
+    }
+
+    private static func floatDocument(size: IntSize, alpha: Bool, profile: Data?, resolution: Double, little: Bool,
+                                      row: (Int) throws -> Data) throws -> Document {
+        let working = try WorkingColorProfile.fileRGB(profile, depth: .thirtyTwo)
+        let channels = alpha ? 4 : 3
+        var raster = RasterContent(format: .rgba32f)
+        var band = [SIMD4<Float>](repeating: .zero, count: size.width * min(Tile.size, size.height))
+        for top in stride(from: 0, to: size.height, by: Tile.size) {
+            let height = min(Tile.size, size.height - top)
+            for y in 0..<height {
+                try Task.checkCancellation()
+                let bytes = try row(top + y)
+                guard bytes.count == size.width * channels * 4 else { throw IOError.corrupt("invalid Float32 TIFF row") }
+                bytes.withUnsafeBytes { (input: UnsafeRawBufferPointer) in
+                    for x in 0..<size.width {
+                        func sample(_ c: Int) -> Float {
+                            let word = input.loadUnaligned(fromByteOffset: (x * channels + c) * 4, as: UInt32.self)
+                            return Float(bitPattern: little ? UInt32(littleEndian: word) : UInt32(bigEndian: word))
+                        }
+                        let a = alpha ? sample(3) : 1
+                        band[y * size.width + x] = SIMD4(sample(0) * a, sample(1) * a, sample(2) * a, a)
+                    }
+                }
+            }
+            band.withUnsafeBufferPointer {
+                raster.writeFloatPixels($0, stride: size.width, in: IntRect(x: 0, y: top, width: size.width, height: height))
+            }
+        }
+        var result = HDRRaster.document(size: size, profile: working, surface: raster.surface)
+        result.resolution = resolution
+        return result
     }
 }

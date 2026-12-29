@@ -5,6 +5,33 @@ import Testing
 @testable import ChromaIO
 
 @Suite struct NativeVectorMaskTests {
+    @Test func emptyMaskCoverageRequiresAnExplicitFeature() throws {
+        try withIOTestDirectory { directory in
+            let url = directory.appending(path: "Empty.chroma")
+            var document = Document(size: IntSize(width: 4, height: 3), background: .white)
+            var path = VectorPath(name: "Clip")
+            for fill in [nil, true, false] as [Bool?] {
+                path.initialFill = fill
+                let mask = try #require(VectorMask(path: path))
+                document.layers[0].vectorMask = mask
+                try DocumentIO.writeNative(document, to: url)
+                let manifest = try NativeAnnotationsTests.manifest(url)
+                let features = try #require(manifest["features"] as? [String])
+                #expect(features.contains("empty-mask-coverage") == (fill == false))
+                let opened = try DocumentIO.read(from: url)
+                #expect(opened.layers[0].vectorMask?.path.initialFill == fill)
+                #expect(CPUComposite(opened).pixel(at: .zero).w == (fill == false ? 0 : 1))
+            }
+
+            // Earlier documents can retain a false starting plane after the last contour was deleted.
+            var data = try Data(contentsOf: url)
+            let name = try #require(data.range(of: Data(#","empty-mask-coverage""#.utf8)))
+            data.replaceSubrange(name, with: Data(repeating: 32, count: name.count))
+            let legacy = try NativeDocument.read(data)
+            #expect(CPUComposite(legacy).pixel(at: .zero).w == 1)
+        }
+    }
+
     @Test func featureRoundTripAndValidation() throws {
         try withIOTestDirectory { directory in
             let size = IntSize(width: 20, height: 12)

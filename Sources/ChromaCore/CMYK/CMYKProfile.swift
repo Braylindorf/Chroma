@@ -25,6 +25,8 @@ public struct CMYKProfile: Hashable, Sendable {
     public let digest: SHA256.Digest
     public let name: String
     public let origin: Origin
+    /// Independent of the working ICC. A PSD can request untagged output even when it includes a profile.
+    package var intentionallyUntagged = false
 
     package let appleProfile: AppleProfile
 
@@ -53,12 +55,14 @@ public struct CMYKProfile: Hashable, Sendable {
     package var colorSpace: CGColorSpace { appleProfile.colorSpace }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.digest == rhs.digest && lhs.origin == rhs.origin && lhs.bytes == rhs.bytes && lhs.name == rhs.name
+        lhs.digest == rhs.digest && lhs.origin == rhs.origin && lhs.intentionallyUntagged == rhs.intentionallyUntagged
+            && lhs.bytes == rhs.bytes && lhs.name == rhs.name
     }
 
     public func hash(into hasher: inout Hasher) {
         hasher.combine(digest)
         hasher.combine(origin)
+        hasher.combine(intentionallyUntagged)
     }
 
     public static func generic() throws -> Self {

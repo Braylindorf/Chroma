@@ -12,11 +12,21 @@ public extension EditorSession {
     // MARK: Layer selection
 
     func selectLayer(_ id: LayerID, extend: Bool = false) {
-        changeLayerFocus { d in
+        changeLayerFocus { [layerRows] d in
             if extend {
                 if d.selectedLayerIDs.contains(id), d.selectedLayerIDs.count > 1 {
                     d.selectedLayerIDs.remove(id)
-                    if d.activeLayerID == id { d.activeLayerID = d.selectedLayerIDs.first }
+                    if d.activeLayerID == id {
+                        // Prefer the closest selected row, breaking ties toward the top of the panel.
+                        let rows = layerRows.rows
+                        let index = rows.firstIndex { $0.id == id } ?? 0
+                        let selected = d.selectedLayerIDs
+                        let nearest = rows.indices.lazy.filter { selected.contains(rows[$0].id) }
+                            .min { abs($0 - index) < abs($1 - index) }
+                        // A collapsed group can hide every remaining selection.
+                        d.activeLayerID = nearest.map { rows[$0].id }
+                            ?? d.layerTree.first { selected.contains($0.layer.id) }?.layer.id
+                    }
                 } else {
                     d.selectedLayerIDs.insert(id); d.activeLayerID = id
                 }
@@ -75,24 +85,22 @@ public extension EditorSession {
 
     /// Adds an adjustment, optionally starting a clipping mask in the same history step.
     func addAdjustmentLayer(_ adjustment: Adjustment, clipToBelow: Bool = false) {
-        guard allows(.adjustmentLayer) else { return }
+        guard canCreateEffectLayer() else { return }
         var l = Layer(name: adjustment.kind.displayName + " 1", content: .adjustment(adjustment))
         l.mask = newEffectLayerMask()
         addLayer(l, name: "New \(adjustment.kind.displayName) Layer", generatedName: adjustment.kind.displayName, clipToBelow: clipToBelow)
     }
 
     func addSolidColorLayer(_ color: RGBA) {
-        guard allows(.adjustmentLayer) else { return }
+        guard canCreateEffectLayer() else { return }
         var l = Layer(name: "Color Fill 1", content: .solidColor(document.constrainColor(color)))
         l.mask = newEffectLayerMask()
-        endPendingToolEdits()
         recordingPaint(.color(document.constrainColor(color))) { addLayer(l, name: "New Fill Layer", generatedName: "Color Fill") }
     }
 
     /// Adds the Gradient tool's gradient as a live fill, running up the canvas.
     func addGradientFillLayer() {
-        guard allows(.adjustmentLayer) else { return }
-        endPendingToolEdits()
+        guard canCreateEffectLayer() else { return }
         let gradient = GradientPresetStore.currentToolGradient(for: app).mappingColors(document.constrainInterfaceColor)
         var l = Layer(name: "Gradient Fill 1", content: .gradientFill(GradientFill(gradient: gradient)))
         l.mask = newEffectLayerMask()
@@ -101,16 +109,22 @@ public extension EditorSession {
 
     /// Adds the pattern last chosen for the Pattern Stamp or Fill as a live fill, from the corner of the canvas.
     func addPatternFillLayer() {
-        guard allows(.adjustmentLayer) else { return }
+        guard canCreateEffectLayer() else { return }
         let pattern = patternStore.selectedPattern
         if let reason = Self.fillLayerReason(pattern) { showMessage(reason); return }
         guard let pattern else { return }
-        endPendingToolEdits()
         let fill = document.constrainPatternFill(PatternFill(pattern: pattern))
         guard fill.isValid else { showMessage(Self.unusableFillPattern(pattern)); return }
         var l = Layer(name: "Pattern Fill 1", content: .patternFill(fill))
         l.mask = newEffectLayerMask()
         addLayer(l, name: "New Fill Layer", generatedName: "Pattern Fill")
+    }
+
+    private func canCreateEffectLayer() -> Bool {
+        endPreviewIfNeeded()
+        endPendingToolEdits()
+        if let reason = availability.newEffectLayer { showMessage(reason); return false }
+        return true
     }
 
     private func newEffectLayerMask() -> LayerMask {
@@ -313,7 +327,7 @@ public extension EditorSession {
             : document.constrainPatternFill(fill)
         guard fill.isValid else { return }
         document.updateLayer(id) { $0.content = .patternFill(fill) }
-        onInvalidate?(nil)
+        redrawPattern(id, live: commit ? nil : fill, overlay: false)
         guard commit else { return }
         if case .patternFill(fill)? = committedDocument.layer(id)?.content { return }
         self.commit("Modify Fill Layer")
@@ -389,17 +403,23 @@ public extension EditorSession {
             do {
                 let raster = try exactStyle ? compositor.bakingExactStyle(for: l, in: document)
                     : compositor.bakingPatternStyle(for: l, in: document)
+                let hasClips = document.siblings(of: id).map { Document.hasClippedLayers(above: $0.index, in: $0.layers) } ?? false
                 performImmediately("Rasterize Layer Style") { d in
                     d.updateLayer(id) { layer in
                         layer.content = .pixels(raster)
                         layer.style = nil
                         layer.mask = nil
                         layer.vectorMask = nil
+                        layer.effectShapeMask = nil
                         layer.opacity = 1
                         layer.fillOpacity = 1
+                        layer.knockout = .none
+                        layer.blendsInteriorEffectsAsGroup = false
                     }
                 }
                 if document.activeLayerID == id { paintTarget = .pixels }
+                // The pixels blend as a whole, and the effects blended with the layer on its backdrop.
+                if l.drawsEffectsOnComposite(hasClips: hasClips) { showMessage("The layer may look different with its effects merged into its pixels.") }
             } catch { showMessage(error.localizedDescription) }
             return
         }
@@ -434,12 +454,25 @@ public extension EditorSession {
 
     // MARK: Layer styles
 
+    /// Layer ▸ Update Effects and Fills. The colors already belong to the document's color mode.
+    func updateEffectsAndFills() {
+        endPreviewIfNeeded()
+        endPendingToolEdits()
+        guard allows(.layerEffects), menuFacts.style.hasEarlierDrawing else { return }
+        var updated = document
+        guard updated.updateEffectsAndFills() else { return }
+        performImmediately("Update Effects and Fills", constrainingEdits: false) { $0 = updated }
+        showMessage("Effects and fills updated.")
+    }
+
     /// Live style edit (Layer Style dialog). `commit` records one history step.
     func setLayerStyle(_ id: LayerID, _ style: LayerStyle?, commit name: String?) {
         guard allows(.layerEffects), style?.patternOverlay?.isValid != false else { return }
         endPendingToolEdits()
+        let overlay = style?.patternOverlay
+        let live = name == nil && overlay?.isEnabled == true && overlay != document.layer(id)?.style?.patternOverlay
         document.updateLayer(id) { $0.style = (style?.isEmpty ?? true) ? nil : style }
-        onInvalidate?(nil)
+        redrawPattern(id, live: live ? overlay?.fill : nil, overlay: true)
         if let name { self.commit(name) }
     }
 
@@ -471,7 +504,17 @@ public extension EditorSession {
             }
         }
         let ids = availability.styleTargets(layers)
-        perform("Paste Layer Style") { d in for id in ids { d.updateLayer(id) { $0.style = style } } }
+        var changedDrawing = false
+        perform("Paste Layer Style") { d in
+            for id in ids {
+                d.updateLayer(id) { layer in
+                    let replacement = style.matchingDrawing(of: layer.style)
+                    if replacement.usesCoverageDrawing != style.usesCoverageDrawing { changedDrawing = true }
+                    layer.style = replacement
+                }
+            }
+        }
+        if changedDrawing { explainEffectDrawingChange(in: style, on: Set(ids)) }
     }
     func clearLayerStyle(from layers: Set<LayerID>? = nil) {
         endPendingToolEdits()
@@ -484,9 +527,10 @@ public extension EditorSession {
     // MARK: Masks
 
     func addMask(_ id: LayerID, _ kind: MaskInit) {
+        endPreviewIfNeeded()
         endPendingToolEdits()
-        if kind == .revealSelection || kind == .hideSelection,
-           let reason = availability.canAddMask(for: id) ?? availability.needsSelection {
+        let needsSelection = kind == .revealSelection || kind == .hideSelection
+        if let reason = availability.canAddMask(for: id) ?? (needsSelection ? availability.needsSelection : nil) {
             showMessage(reason)
             return
         }
@@ -560,6 +604,7 @@ public extension EditorSession {
             d.updateLayer(id) { layer in
                 layer.withPixels { PixelOps.applyMask(m, to: &$0, word: word) }
                 layer.mask = nil
+                layer.effectShapeMask = nil
             }
         }
     }
@@ -574,6 +619,7 @@ public extension EditorSession {
     struct MergeDownPlan {
         let range: ClosedRange<Int>
         let keepsClippingMask: Bool
+        let keepsBaseAppearance: Bool
         let bakesRuns: Bool
     }
 
@@ -586,10 +632,17 @@ public extension EditorSession {
         let keepsClippingMask = clipsShareBase && siblings[pair].allSatisfy {
             $0.blendMode == .normal && $0.kind != .adjustment && $0.style?.hasVisibleEffects != true
         }
-        // Backdrop-dependent clips must be baked with their base and the rest of the run.
+        // Backdrop-dependent clips must be baked with their base and the rest of the run. So must clips that show without the
+        // base's own content, because the merged pixels would clip them to less than the base covers.
         let bakesRuns = upperRun != lowerRun || (clipsShareBase && !keepsClippingMask)
+            || (!clipsShareBase && siblings[below].separatesClippedLayers)
         let range = bakesRuns ? lowerRun.lowerBound...(upperRun.upperBound - 1) : pair
-        return MergeDownPlan(range: range, keepsClippingMask: keepsClippingMask, bakesRuns: bakesRuns)
+        // Grouped clips alter only the base's colors. Its mode and effects can still need the layers below.
+        let base = siblings[range.lowerBound]
+        let keepsBaseAppearance = upperRun == lowerRun && !keepsClippingMask && !base.separatesClippedLayers
+            && base.kind == .pixels && base.raster != nil && (base.blendMode != .normal || base.style?.drawsEffects == true)
+        return MergeDownPlan(range: range, keepsClippingMask: keepsClippingMask,
+                             keepsBaseAppearance: keepsBaseAppearance, bakesRuns: bakesRuns)
     }
 
     func mergeDown(_ id: LayerID) {
@@ -600,15 +653,20 @@ public extension EditorSession {
         let plan = Self.mergeDownPlan(in: sib.layers, index: sib.index)
         let layers = sib.layers[plan.range].filter(\.isVisible)
         guard let target = layers.first?.id else { return }
-        mergeLayers(Set(layers.map(\.id)), into: target, name: "Merge Down", keepsClippingMask: plan.keepsClippingMask)
+        mergeLayers(Set(layers.map(\.id)), into: target, name: "Merge Down",
+                    keepsClippingMask: plan.keepsClippingMask, keepsBaseAppearance: plan.keepsBaseAppearance)
     }
 
     func mergeVisible() {
         guard allows(.merge) else { return }
         endPendingToolEdits()
-        if let reason = availability.mergeVisible { showMessage(reason); return }
-        let ids = Set(document.layers.filter(\.isVisible).map(\.id))
-        guard let target = document.layers.first(where: \.isVisible)?.id else { return }
+        var ids = Set<LayerID>(), target: LayerID?
+        let reason = availability.mergeVisible { id in
+            if target == nil { target = id }
+            ids.insert(id)
+        }
+        if let reason { showMessage(reason); return }
+        guard let target else { return }
         mergeLayers(ids, into: target, name: "Merge Visible")
     }
 
@@ -617,35 +675,25 @@ public extension EditorSession {
         endPendingToolEdits()
         if let reason = availability.flatten { showMessage(reason); return }
         let content: LayerContent
-        if document.colorMode == .cmyk {
-            do {
+        do {
+            if document.colorMode == .cmyk {
                 content = .inks(try document.rasterizingInks(paperMatte: true))
-            } catch {
-                showMessage(error.localizedDescription)
-                return
-            }
-        } else if document.pixelFormat != .rgba32f, document.exact16BitEditingUnavailableReason != nil {
-            do {
+            } else if document.pixelFormat != .rgba32f, document.exact16BitEditingUnavailableReason != nil {
                 content = .pixels(try compositor.rasterizingExact16(document, whiteMatte: true))
-            } catch {
-                showMessage("\(error)")
-                return
-            }
-        } else if document.pixelFormat == .rgba32f {
-            do {
+            } else if document.pixelFormat == .rgba32f {
                 content = .pixels(try compositor.rasterizingFloat32(document, whiteMatte: true))
-            } catch {
-                showMessage("\(error)")
-                return
+            } else {
+                let flat = try compositor.readComposite(document, region: document.bounds, only: nil)
+                var bg = PixelBuffer(width: flat.width, height: flat.height, fill: .white)
+                bg.composite(flat, at: .zero)
+                content = .pixels(document.makeRaster(bg))
             }
-        } else {
-            let flat = compositor.flatten(document)
-            // Flatten onto a white background.
-            var bg = PixelBuffer(width: flat.width, height: flat.height, fill: .white)
-            bg.composite(flat, at: .zero)
-            content = .pixels(document.makeRaster(bg))
+        } catch {
+            showMessage((error as? RenderError)?.description ?? error.localizedDescription)
+            return
         }
         perform("Flatten Image") { d in
+            self.flattenCoverage = FlattenRaster(content, size: d.size).map { ($0, true) }
             var l = Layer(name: "Background", content: content)
             l.locks = [.position]
             d.layers = [l]
@@ -654,47 +702,67 @@ public extension EditorSession {
     }
 
     /// Composites `ids` and replaces `target` with the result; other merged layers are removed.
-    func mergeLayers(_ ids: Set<LayerID>, into target: LayerID, name: String, keepsClippingMask: Bool = false) {
+    func mergeLayers(_ ids: Set<LayerID>, into target: LayerID, name: String,
+                     keepsClippingMask: Bool = false, keepsBaseAppearance: Bool = false) {
         guard allows(.merge) else { return }
         endPendingToolEdits()
         var source = document
-        if keepsClippingMask {
+        if keepsBaseAppearance {
+            // Bake only the clipped colors, with the base's original alpha. The live layer
+            // applies its effects, masks, Fill and blend mode once, on the real backdrop.
+            source.updateLayer(target) {
+                $0.style = nil
+                $0.opacity = 1
+                $0.fillOpacity = 1
+                $0.blendMode = .normal
+                $0.knockout = .none
+                $0.mask = nil
+                $0.vectorMask = nil
+            }
+        } else if keepsClippingMask {
             // Combine the clips over transparency. The merged layer applies the live base coverage once.
             for id in ids { source.updateLayer(id) { $0.isClippingMask = false } }
         }
+        // The base can cast a shadow or glow into the canvas from off its edge, including after Trim.
+        // Keep its native samples there. Clipped layers can change only the colors of its existing pixels.
+        let previous = source.layer(target)?.raster
+        let retain = keepsBaseAppearance && previous?.contentBounds().map { !source.bounds.contains($0) } == true
         let content: LayerContent
-        if source.colorMode == .cmyk {
-            do {
+        do {
+            if source.colorMode == .cmyk {
                 content = .inks(try source.rasterizingInks(only: ids))
-            } catch {
-                showMessage(error.localizedDescription)
-                return
-            }
-        } else if source.pixelFormat != .rgba32f, source.exact16BitEditingUnavailableReason != nil {
-            let previous = source.layer(target)?.raster
-            let baseline = previous?.surface.format == .rgba16u ? previous?.clippingExact16(to: source.bounds) : nil
-            do {
+            } else if source.pixelFormat != .rgba32f, source.exact16BitEditingUnavailableReason != nil {
+                let baseline = previous?.surface.format == .rgba16u ? (retain ? previous : previous?.clippingExact16(to: source.bounds)) : nil
                 content = .pixels(try compositor.rasterizingExact16(source, only: ids, retaining: baseline))
-            } catch {
-                showMessage("\(error)")
-                return
+            } else if source.pixelFormat == .rgba32f {
+                let merged = try compositor.rasterizingFloat32(source, only: ids)
+                if retain, var base = previous, base.surface.format == .rgba32f {
+                    for coord in base.surface.tiles.keys {
+                        let rect = TiledSurface.tileRect(coord).offset(by: base.offset).intersection(source.bounds)
+                        if !rect.isEmpty { base.writeFloatPixels(merged.readFloatPixels(in: rect), in: rect, selection: nil) }
+                    }
+                    content = .pixels(base)
+                } else { content = .pixels(merged) }
+            } else {
+                let flat = try compositor.readComposite(source, region: source.bounds, only: ids)
+                if retain, var base = previous {
+                    base.write(flat, atDocument: .zero)
+                    content = .pixels(base)
+                } else { content = .pixels(source.makeRaster(flat)) }
             }
-        } else if source.pixelFormat == .rgba32f {
-            do {
-                content = .pixels(try compositor.rasterizingFloat32(source, only: ids))
-            } catch {
-                showMessage("\(error)")
-                return
-            }
-        } else {
-            content = .pixels(source.makeRaster(compositor.flatten(source, only: ids)))
+        } catch {
+            showMessage((error as? RenderError)?.description ?? error.localizedDescription)
+            return
         }
         perform(name) { d in
             for id in ids where id != target { d.removeLayer(id) }
             d.updateLayer(target) { l in
                 l.content = content
+                if keepsBaseAppearance { return }
                 // Reset baked properties before the result is composited again.
-                l.opacity = 1; l.fillOpacity = 1; l.blendMode = .normal; l.mask = nil; l.vectorMask = nil
+                l.opacity = 1; l.fillOpacity = 1; l.blendMode = .normal; l.knockout = .none; l.mask = nil; l.vectorMask = nil; l.effectShapeMask = nil
+                l.transparencyShapesLayer = true
+                l.blendsClippedLayersAsGroup = true; l.blendsInteriorEffectsAsGroup = false
                 l.isClippingMask = keepsClippingMask
                 l.style = nil
             }
@@ -729,10 +797,20 @@ public extension EditorSession {
     }
 
     func ungroup(_ id: LayerID) {
+        endPreviewIfNeeded()
         endPendingToolEdits()
         if let reason = availability.ungroup(for: id) { showMessage(reason); return }
         guard let g = document.layer(id), var kids = g.children else { return }
-        if kids.count == 1, let vectorMask = g.vectorMask { kids[0].vectorMask = vectorMask }
+        if kids.count == 1 {
+            if let mask = g.mask {
+                kids[0].mask = mask
+                kids[0].layerMaskHidesEffects = g.layerMaskHidesEffects
+            }
+            if let vectorMask = g.vectorMask {
+                kids[0].vectorMask = vectorMask
+                kids[0].vectorMaskHidesEffects = g.vectorMaskHidesEffects
+            }
+        }
         perform("Ungroup Layers") { d in
             let next = kids.last?.id ?? d.neighbor(of: id, removing: [id])
             var anchor = id
@@ -744,14 +822,22 @@ public extension EditorSession {
 
     // MARK: Selection
 
-    func selectAll() { perform("Select All") { d in d.selection = .all(d.size) } }
+    func selectAll() {
+        endPreviewIfNeeded()
+        endPendingToolEdits()
+        guard allowsNewSelection() else { return }
+        perform("Select All") { d in d.selection = .all(d.size) }
+    }
     func deselect() {
         endPendingToolEdits()
         guard document.selection != nil else { return }
         perform("Deselect") { d in d.selection = nil }
     }
     func invertSelection() {
-        perform("Inverse") { d in d.selection = (d.selection ?? Selection(size: d.size)).inverted() }
+        endPreviewIfNeeded()
+        endPendingToolEdits()
+        guard allowsNewSelection() else { return }
+        perform("Inverse") { d in d.selection = d.selection?.inverted() ?? .all(d.size) }
     }
     func setSelection(_ s: Selection?, name: String) {
         perform(name) { d in d.selection = (s?.isEmpty ?? true) ? nil : s }
@@ -773,22 +859,16 @@ public extension EditorSession {
         guard document.colorMode != .cmyk else { showMessage("\(name) requires native CMYK pixel support."); return }
         endPendingToolEdits()
         guard let id = document.activeLayerID, let l = document.layer(id) else { showMessage("Select a layer first."); return }
-        guard l.kind == .pixels else { showMessage("“\(l.name)” isn't a pixel layer. Rasterize it first."); return }
+        guard l.kind == .pixels else { showMessage(Self.nonPixelLayerReason(l)); return }
         guard !l.locks.contains(.pixels) else { showMessage("“\(l.name)” is locked."); return }
         let snapshot = document
         try performImmediately(name) { d in try d.updateLayer(id) { layer in try layer.withPixels { try body(&$0, snapshot) } } }
     }
 
-    func editActiveMask(_ name: String, destination: CanvasGestureInput? = nil,
-                        _ edit: (inout LayerMask, Document) throws -> Bool) {
+    func editActiveMask(_ name: String, _ edit: (inout LayerMask, Document) throws -> Bool) {
         endPreviewIfNeeded()
         endPendingToolEdits()
-        var snapshot = document
-        if let destination {
-            guard destination.isValid(in: snapshot) else { return }
-            snapshot.activeLayerID = destination.layer
-            snapshot.selection = destination.selection
-        }
+        let snapshot = document
         let layer = snapshot.activeLayer
         if let reason = MaskPixelOps.unavailableReason(in: snapshot, layer: layer, selection: snapshot.selection) {
             showMessage(reason)
@@ -804,6 +884,7 @@ public extension EditorSession {
     func fillSelection(with color: RGBA, opacity: Float = 1, blendMode: BlendMode = .normal, preserveTransparency: Bool = false) {
         endPendingToolEdits()
         if let reason = availability.solidFill { showMessage(reason); return }
+        guard opacity > 0 else { return }
         if paintTarget == .mask {
             recordingPaint(.color(document.constrainColor(color))) {
                 editActiveMask("Fill") { mask, d in
@@ -833,8 +914,8 @@ public extension EditorSession {
         clearActivePixelRaster()
     }
 
-    func clearSelectedMask(destination: CanvasGestureInput? = nil) {
-        editActiveMask("Clear", destination: destination) { mask, d in
+    private func clearSelectedMask() {
+        editActiveMask("Clear") { mask, d in
             try MaskPixelOps.clear(&mask, canvas: d.size, selection: d.selection)
         }
     }

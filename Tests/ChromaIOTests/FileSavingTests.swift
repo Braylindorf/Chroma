@@ -8,6 +8,40 @@ import Testing
 @Suite struct FileSavingTests {
     private static let tag = "com.apple.metadata:_kMDItemUserTags"
 
+    @Test func interruptedPSDLeavesNoChannelFiles() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let scratch = folder.appending(path: "scratch")
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Art.psd")
+        let image = PixelBuffer(width: 8, height: 8, fill: .white)
+        let document = Document(size: image.size)
+        try DocumentIO.writePSD(document, flattened: image, to: url)
+        let original = try Data(contentsOf: url)
+
+        // Keep a second writer alive while the child exits without running any destructors.
+        let layout = try PSDColorLayout(document: document, options: .init())
+        let active = try PSDMergedChannels(BufferCompositeSource(image), layout: layout, large: false, matte: true, scratch: scratch)
+        let before = try FileManager.default.contentsOfDirectory(atPath: scratch.path)
+        await #expect(processExitsWith: .exitCode(37)) { [folder = folder as URL] in
+            let scratch = folder.appending(path: "scratch")
+            let image = PixelBuffer(width: 16, height: 16, fill: .black)
+            let layout = try PSDColorLayout(document: Document(size: image.size), options: .init())
+            let merged = try PSDMergedChannels(BufferCompositeSource(image), layout: layout, large: false, matte: true, scratch: scratch)
+            try FileIO.atomically(to: folder.appending(path: "Art.psd")) { file in
+                try merged.write(to: file)
+                withExtendedLifetime(merged) { _exit(37) }
+            }
+        }
+        #expect(try Data(contentsOf: url) == original)
+        #expect(before.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: scratch.path).isEmpty)
+        let output = folder.appending(path: "other")
+        try FileIO.atomically(to: output) { try active.write(to: $0) }
+        let channels = try Data(contentsOf: output)
+        #expect(!channels.isEmpty && original.suffix(channels.count) == channels)
+    }
+
     private func attribute(_ name: String, of url: URL) -> Data? {
         let count = getxattr(url.path, name, nil, 0, 0, 0)
         guard count >= 0 else { return nil }
@@ -283,6 +317,98 @@ import Testing
             #expect(throws: IOError.self) { try FileIO.atomically(to: url) { _ in throw IOError.writeFailed("stop") } }
             #expect(try Data(contentsOf: url) == Data("old".utf8))
             #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["art.chroma"])
+        }
+    }
+
+    /// Allows only a file with the contents `expected`, or a free name.
+    private final class Policy: ReplacementPolicy {
+        let expected: Data?
+        let afterCheck: @Sendable () -> Void
+        let replaced = Mutex([ino_t]())
+
+        init(expecting expected: String?, afterCheck: @escaping @Sendable () -> Void = {}) {
+            self.expected = expected.map { Data($0.utf8) }
+            self.afterCheck = afterCheck
+        }
+
+        func replacement(at destination: URL) -> Replacement? {
+            defer { afterCheck() }
+            guard (try? Data(contentsOf: destination)) == expected else { return nil }
+            return expected == nil ? .takesFreeName : .replacesFile
+        }
+
+        func didReplace(_ destination: URL, with file: stat) { replaced.withLock { $0.append(file.st_ino) } }
+    }
+
+    /// Whether "new" was saved at `url`. Whatever happens, the folder has nothing else in it afterwards.
+    private func isSaved(to url: URL, _ policy: Policy) throws -> Bool {
+        defer { #expect((try? FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path))?.allSatisfy { $0 == "art.chroma" } == true) }
+        do {
+            try DocumentIO.$replacementPolicy.withValue(policy) {
+                try DocumentIO.withFixedDestinations([url]) {
+                    try FileIO.atomically(to: url) { try $0.write(contentsOf: Data("new".utf8)) }
+                }
+            }
+            var info = stat()
+            #expect(lstat(url.path, &info) == 0 && policy.replaced.withLock { $0 } == [info.st_ino])
+            #expect(try Data(contentsOf: url) == Data("new".utf8))
+            return true
+        } catch IOError.destinationChanged(let changed) {
+            #expect(changed == url && policy.replaced.withLock { $0.isEmpty })
+            return false
+        }
+    }
+
+    @Test(arguments: [nil, "old"], [nil, "old", "theirs"])
+    func onlyTheExpectedFileIsReplaced(expected: String?, found: String?) throws {
+        try withIOTestDirectory { dir in
+            let url = dir.resolvingSymlinksInPath().appending(path: "art.chroma")
+            try found.map { try Data($0.utf8).write(to: url) }
+            #expect(try isSaved(to: url, Policy(expecting: expected)) == (found == expected))
+            #expect((try? Data(contentsOf: url)) == (found == expected ? "new" : found).map { Data($0.utf8) })
+        }
+    }
+
+    /// Someone changes the old file after the save has copied its metadata.
+    @Test(arguments: [("deny:execute", 0o644, 0o400), ("deny:write,writeattr,writeextattr,writesecurity", 0o400, 0o640)])
+    func aMetadataChangeRightBeforeTheReplacementIsKept(rule: String, before: Int, after: Int) throws {
+        try withIOTestDirectory { dir in
+            let url = dir.resolvingSymlinksInPath().appending(path: "art.chroma")
+            defer { unlink(url.path) }
+            try Data("old".utf8).write(to: url)
+            for name in [Self.tag, "com.example.removed"] { try #require(setxattr(url.path, name, "old", 3, 0, 0) == 0) }
+            try #require(chmod(url.path, mode_t(before)) == 0)
+            if before == 0o400 { try setAccessRule(rule, on: url) }
+            let policy = Policy(expecting: "old", afterCheck: {
+                if before == 0o400, let empty = acl_init(0) {
+                    #expect(acl_set_file(url.path, ACL_TYPE_EXTENDED, empty) == 0)
+                    acl_free(UnsafeMutableRawPointer(empty))
+                    #expect(chmod(url.path, 0o600) == 0)
+                }
+                #expect(setxattr(url.path, Self.tag, "new", 3, 0, 0) == 0)
+                #expect(removexattr(url.path, "com.example.removed", 0) == 0)
+                #expect(chmod(url.path, mode_t(after)) == 0)
+            })
+            #expect(try isSaved(to: url, policy))
+            var info = stat()
+            #expect(lstat(url.path, &info) == 0 && Int(info.st_mode & 0o777) == after)
+            #expect(attribute(Self.tag, of: url) == Data("new".utf8))
+            #expect(attribute("com.example.removed", of: url) == nil)
+            if let list = acl_get_file(url.path, ACL_TYPE_EXTENDED) {
+                acl_free(UnsafeMutableRawPointer(list))
+                Issue.record("The removed access list came back")
+            }
+        }
+    }
+
+    /// The volume itself refuses a name that was still free a moment before.
+    @Test func aFileThatAppearsAfterTheCheckSurvives() throws {
+        try withIOTestDirectory { dir in
+            let url = dir.resolvingSymlinksInPath().appending(path: "art.chroma"), theirs = Data("theirs".utf8)
+            let policy = Policy(expecting: nil, afterCheck: { try? theirs.write(to: url) })
+            let isReplaced = try isSaved(to: url, policy)
+            #expect(!isReplaced)
+            #expect(try Data(contentsOf: url) == theirs)
         }
     }
 

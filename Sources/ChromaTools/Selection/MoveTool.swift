@@ -15,8 +15,8 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
     private var move: MoveGesture?
     /// Dragging a paragraph text box's handle with transform controls shown: the box resizes and the text reflows.
     private var boxResize: TextBoxResize?
-    /// `ctx.structureRevision` when the pending state began. Commits, history steps and layer changes made
-    /// outside this tool's own previews change it; then the pending state's document snapshot is stale.
+    /// The structure revision the pending state belongs to. Group disclosure updates an open box's
+    /// snapshot. Other changes outside this tool's own previews leave the snapshot stale.
     private var pendingRevision = 0
     /// Move changes offsets without changing surface storage. Keep the handles tight without
     /// rescanning the selected rasters when their offsets change on a drag.
@@ -40,6 +40,8 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
     func didPresentTransform(_ preview: TransformPreview) -> Bool { transform?.didPresent(preview) ?? false }
 
     var hasPendingState: Bool { transform != nil || submitted != nil || move != nil || boxResize != nil }
+    /// Whether a drag is under way that began with a selection. Its pixels can leave the canvas and take the selection along.
+    func isDraggingSelection(_ ctx: any ToolContext) -> Bool { move?.base.selection != nil && !hasStaleState(ctx) }
     /// Whether an applied transform is still being made.
     var isApplyingTransform: Bool { submitted != nil }
     var snapFeedback: SnapFeedback? { transform?.snapFeedback ?? move?.feedback ?? boxResize?.feedback }
@@ -381,6 +383,12 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
         ctx.invalidateOverlay()
     }
 
+    func groupDisclosureDidChange(from previous: Int, to revision: Int, update: (inout Document) -> Void) {
+        guard let transform, pendingRevision == previous else { return }
+        update(&transform.base)
+        pendingRevision = revision
+    }
+
     func hasStaleState(_ ctx: any ToolContext) -> Bool {
         hasPendingState && (ctx.structureRevision != pendingRevision
             || pendingLayerIDs.contains { ctx.document.layer($0) == nil }
@@ -401,12 +409,20 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
 
     private func makeMove(_ ctx: any ToolContext, from origin: CGPoint, snapping: Bool) -> MoveGesture? {
         let doc = ctx.document
-        // Moving a hidden target is refused rather than changing pixels nobody can see.
-        if let active = doc.activeLayerID, doc.selectedLayerIDs.count <= 1, !doc.isEffectivelyVisible(active) {
+        // The selected rows decide what moves, whichever of them is active. Moving a hidden target is refused rather
+        // than changing pixels nobody can see. Only a single pixel layer lifts its selected pixels, under its own locks.
+        let selected = TransformLayers.selected(in: doc)
+        let single = selected.count == 1 ? selected.first.flatMap(doc.layer) : nil
+        if let single, !doc.isEffectivelyVisible(single.id) {
             ctx.showMessage("The target layer is hidden.")
             return nil
         }
-        if let layer = doc.activeLayer, layer.kind == .pixels, let selection = doc.selection {
+        let lifts = single?.kind == .pixels && doc.selection != nil
+        if !lifts, let reason = TransformTarget.move.reason(in: doc) {
+            ctx.showMessage(reason)
+            return nil
+        }
+        if lifts, let layer = single, let selection = doc.selection {
             guard !layer.locks.contains(.position), !layer.locks.contains(.pixels), !layer.locks.contains(.transparency) else {
                 ctx.showMessage("The layer is locked.")
                 return nil
@@ -431,21 +447,31 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
             }
             return gesture
         }
-        let selected = TransformLayers.selected(in: doc)
         let movable = Self.movable(in: doc.layers, selected: selected)
         guard !movable.isEmpty else {
-            if !selected.isEmpty { ctx.showMessage("There are no unlocked layers to move.") }
+            if !selected.isEmpty {
+                ctx.showMessage(Self.locksPosition(in: doc.layers, selected: selected)
+                    ? "There are no unlocked layers to move." : "The selected layers have no content to move.")
+            }
             return nil
         }
         // Nothing to move (only empty layers): no gesture, so no empty "Move" step.
-        guard movable.contains(where: { id in
+        func hasContent(_ id: LayerID) -> Bool {
             doc.layer(id).map {
-                $0.mask?.isLinked == true || $0.vectorMask?.isLinked == true || $0.raster?.declaredExtent != nil
+                ($0.mask.map { $0.isLinked && !$0.bounds.isEmpty } ?? false)
+                    || ($0.vectorMask.map { $0.isLinked && !$0.bounds.isEmpty } ?? false)
+                    || $0.raster?.declaredExtent != nil
                     || $0.inkRaster?.tiles.isEmpty == false
                     || ($0.raster?.surface.format == .rgba16u && $0.raster?.surface.isEmpty == false)
                     || SnapBoundsCache.bounds(of: $0, documentBounds: doc.bounds) != nil
             } ?? false
-        }) else { return nil }
+        }
+        guard movable.contains(where: { doc.isEffectivelyVisible($0) && hasContent($0) }) else {
+            ctx.showMessage(movable.contains(where: hasContent)
+                ? "The selected layers have no visible content to move."
+                : "The selected layers have no content to move.")
+            return nil
+        }
         var gesture = MoveGesture(base: doc, start: origin, target: .layers(movable))
         for layer in doc.layers {
             if let rect = layer.artboard?.rect, movable.contains(layer.id) {
@@ -484,6 +510,15 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
         })
     }
 
+    /// Whether a selected layer, or one inside a selected group, has its position locked.
+    private static func locksPosition(in layers: [Layer], selected: Set<LayerID>, parentSelected: Bool = false) -> Bool {
+        layers.contains { layer in
+            let applies = parentSelected || selected.contains(layer.id)
+            return applies && layer.locks.contains(.position)
+                || locksPosition(in: layer.children ?? [], selected: selected, parentSelected: applies)
+        }
+    }
+
     private static func movable(in layers: [Layer], selected: Set<LayerID>, parentSelected: Bool = false) -> [LayerID] {
         layers.flatMap { layer -> [LayerID] in
             let applies = parentSelected || selected.contains(layer.id)
@@ -498,7 +533,12 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
                            || layer.mask?.isLinked == true || layer.vectorMask?.isLinked == true) {
                 result.append(layer.id)
             }
-            if let children = layer.children { result += movable(in: children, selected: selected, parentSelected: applies) }
+            if let children = layer.children {
+                // A pivot follows the moving children, even on a group with no linked mask or pattern of its own.
+                let carriesPivot = applies && result.isEmpty && layer.psdReferencePoint != nil
+                result += movable(in: children, selected: selected, parentSelected: applies)
+                if carriesPivot, !result.isEmpty { result.append(layer.id) }
+            }
             return result
         }
     }

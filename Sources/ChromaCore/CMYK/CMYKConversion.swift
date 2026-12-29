@@ -25,21 +25,23 @@ public extension Document {
         }
         var convertedTiles: [UInt64: CMYKTile] = [:]
         var document = self
-        func convertLayer(_ value: Layer) throws -> Layer {
+        let separated = Self.separatedBases(in: layers)
+        func convertLayer(_ layer: inout Layer) throws {
             try Task.checkCancellation()
-            var layer = value
             if format == .cmyk8 { layer.mask?.narrowTo8Bit() }
-            guard layer.style?.isEmpty != false else { throw CMYKDocumentError.unsupportedLayer(layer.name) }
-            if case .group(var g) = layer.content, [.normal, .passThrough].contains(layer.blendMode) {
-                g.children = try g.children.map(convertLayer)
-                layer.content = .group(g)
-                return layer
+            guard layer.style?.isEmpty != false, layer.knockout == .none, !separated.contains(layer.id) else {
+                throw CMYKDocumentError.unsupportedLayer(layer.name)
             }
+            // Without effects, neither setting shows without layers to separate.
+            layer.transparencyShapesLayer = true
+            layer.effectShapeMask = nil
+            (layer.blendsClippedLayersAsGroup, layer.blendsInteriorEffectsAsGroup) = (true, false)
+            if layer.children != nil, [.normal, .passThrough].contains(layer.blendMode) { return }
             guard layer.blendMode == .normal else { throw CMYKDocumentError.unsupportedLayer(layer.name) }
             let oldInk = layer.inkRaster
             let rgb = layer.raster
             guard layer.kind == .pixels, oldInk != nil || rgb != nil else { throw CMYKDocumentError.unsupportedLayer(layer.name) }
-            if sameICC, oldInk?.format == format { return layer }
+            if sameICC, oldInk?.format == format { return }
             var raster = CMYKRaster(format: format, at: oldInk?.offset ?? rgb?.offset ?? .zero)
             func store(_ coord: TileCoord, version: UInt64, convert: () throws -> CMYKTile) throws {
                 try Task.checkCancellation()
@@ -64,9 +66,8 @@ public extension Document {
                 }
             } else { throw CMYKColorError.invalidTransform }
             layer.content = .inks(raster)
-            return layer
         }
-        document.layers = try layers.map(convertLayer)
+        for i in document.layers.indices { try document.layers[i].editTree(convertLayer) }
         document.cmykProfile = profile
         document.prefersExactInkProof = exact || prefersExactInkProof
         document.colorMode = .cmyk

@@ -131,7 +131,7 @@ struct TransformLayers {
         let selected = explicit ?? Self.selected(in: doc)
         let single = selected.count == 1 ? selected.first.flatMap(doc.layer) : nil
         let selectionLayer = target != .canvasFlip && single?.kind == .pixels ? single : nil
-        if target != .permutation,
+        if target != .permutation, target != .move,
            let reason = InkOperation.freeTransform.reason(mode: doc.colorMode, depth: doc.bitDepth) {
             throw TransformRefusal(reason)
         }
@@ -142,26 +142,37 @@ struct TransformLayers {
             throw TransformRefusal("Transparency is locked.")
         }
 
+        // Without a pixel selection, Move leaves position-locked layers where they are and takes the rest.
+        let leavesLockedBehind = target == .move && doc.selection == nil
         var members: [Member] = []
         func collect(_ layers: [Layer], insideSelection: Bool, visible: Bool) throws(TransformRefusal) {
             for layer in layers {
                 let applies = insideSelection || selected.contains(layer.id)
+                if leavesLockedBehind, applies, layer.locks.contains(.position) { continue }
                 let shown = visible && layer.isVisible
                 let member = Member(layer: layer, isShown: shown, canvas: doc.bounds)
                 // Adjustments and solid fills cover the canvas. Only their masks have a place on it.
                 let hasPlace = layer.kind != .adjustment && layer.kind != .solidColor
                     && (layer.kind != .gradientFill || target == .canvasFlip)
                     && (layer.kind != .patternFill || member.movesPattern)
+                let hasOwnGeometry = !layer.isGroup || member.hasLinkedMask || member.movesPatternOverlay
                 if applies && (hasPlace || member.hasLinkedMask) {
                     if !shown && !insideSelection { throw TransformRefusal("“\(layer.name)” is hidden.") }
-                    if layer.locks.contains(.pixels) { throw TransformRefusal("“\(layer.name)” is locked.") }
+                    if !leavesLockedBehind, layer.locks.contains(.pixels) { throw TransformRefusal("“\(layer.name)” is locked.") }
                     if layer.locks.contains(.position) { throw TransformRefusal("“\(layer.name)” is position-locked.") }
                     if target == .perspective, let refusal = member.projectiveRefusal { throw refusal }
                     if target == .warp, let refusal = member.warpRefusal { throw refusal }
-                    if !layer.isGroup || member.hasLinkedMask || member.movesPatternOverlay { members.append(member) }
+                    if hasOwnGeometry { members.append(member) }
                 }
+                // Move takes a board as a unit, whatever it holds.
+                if target == .move, applies, layer.artboard != nil { continue }
                 if let children = layer.children {
+                    let before = members.count
                     try collect(children, insideSelection: applies, visible: shown)
+                    // A group's pivot follows its children without giving the group bounds of its own.
+                    if applies, !hasOwnGeometry, layer.psdReferencePoint != nil, members.count > before {
+                        members.append(member)
+                    }
                 }
             }
         }
@@ -171,7 +182,7 @@ struct TransformLayers {
         } else {
             try collect(doc.layers, insideSelection: false, visible: true)
         }
-        guard members.contains(where: {
+        guard target == .move || members.contains(where: {
             $0.canHaveBounds || (target == .canvasFlip && $0.isShown && $0.layer.kind == .gradientFill)
         }) else {
             let reason: String

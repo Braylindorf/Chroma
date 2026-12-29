@@ -73,6 +73,7 @@ extension EditorSession {
     func selectMaskPixels(_ id: LayerID) {
         endPendingToolEdits()
         guard let m = document.layer(id)?.mask else { return }
+        guard allowsNewSelection() else { return }
         setSelection(SelectionOps.fromMask(m, canvas: document.size), name: "Load Selection")
     }
 
@@ -80,6 +81,7 @@ extension EditorSession {
     func strokeSelection(width: Int, color: RGBA, location: StrokeLocation, blendMode: ChromaCore.BlendMode, opacity: Float) {
         endPendingToolEdits()
         if let reason = availability.stroke { showMessage(reason); return }
+        guard opacity > 0 else { return }
         if paintTarget == .mask {
             recordingPaint(.color(document.constrainColor(color))) {
                 editActiveMask("Stroke") { mask, d in
@@ -104,7 +106,7 @@ extension EditorSession {
     /// Why the active layer can't take a destructive pixel edit, or nil when it can.
     var pixelEditProblem: String? {
         guard let l = document.activeLayer else { return "Select a layer first." }
-        guard l.kind == .pixels else { return "“\(l.name)” isn't a pixel layer. Rasterize it first." }
+        guard l.kind == .pixels else { return Self.nonPixelLayerReason(l) }
         if l.locks.contains(.pixels) { return "“\(l.name)” is locked." }
         if !l.isVisible { return "“\(l.name)” is hidden. Show it to edit its pixels." }
         return nil

@@ -1,4 +1,5 @@
 import ChromaCore
+@testable import ChromaTestSupport
 import ChromaTools
 @testable import ChromaUI
 import CoreGraphics
@@ -270,6 +271,31 @@ import Testing
         for id: ToolID in [.mixerBrush, .perspectiveCrop] {
             #expect(id.unavailableReason(mode: .cmyk, depth: .eight) != nil)
         }
+    }
+
+    @Test(arguments: [PixelFormat.rgba8, .rgba16u], [false, true])
+    func effectMaskUsesSubmittedPerspectiveCropSize(_ format: PixelFormat, solid: Bool) throws {
+        let size = IntSize(width: 320, height: 240)
+        let cropped = IntSize(width: 56, height: 40)
+        let session = makeSession(.perspectiveCrop, document: Document(size: size, pixelFormat: format, background: .white))
+        gesture(session, from: at(8, 8), to: at(64, 48))
+        try #require(session.activeTool.keyDown(.return, modifiers: [], session))
+        try #require(session.activeTool.hasPendingState)
+        if solid { session.addSolidColorLayer(.black) } else { session.addAdjustmentLayer(.invert) }
+        let mask = try #require(session.document.activeLayer?.mask)
+        #expect(session.document.size == cropped)
+        #expect(mask.size == cropped)
+        if format == .rgba16u {
+            #expect(mask.wordBuffer?.data.allSatisfy { $0 == .max } == true)
+        } else {
+            #expect(mask.wordBuffer == nil)
+            #expect(mask.buffer.data.allSatisfy { $0 == .max })
+        }
+        #expect(session.history.entries.count == 3)
+        session.undo()
+        #expect(session.document.layers.count == 1 && session.document.size == cropped)
+        session.undo()
+        #expect(session.document.size == size)
     }
 
     @Test func groupDisclosureKeepsPerspectiveCropFrameAndSubmittedJob() throws {

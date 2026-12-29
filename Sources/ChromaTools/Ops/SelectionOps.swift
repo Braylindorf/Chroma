@@ -231,10 +231,10 @@ public enum SelectionOps {
         return Selection(mask: coverage)
     }
 
-    /// The shape of a vector mask, on or off, as a selection. An empty path selects everything, as it reveals everything.
+    /// The shape of a vector mask, on or off, as a selection.
     /// Drawn in bands, so the canvas has no size limit of its own.
     package static func fromVectorMask(_ mask: VectorMask, canvas: IntSize) throws -> Selection {
-        guard !mask.path.isEmpty else { return .all(canvas) }
+        if mask.revealsAllWhenEmpty { return .all(canvas) }
         var layer = Layer(name: "", content: .solidColor(.black))
         layer.vectorMask = mask
         layer.vectorMask?.isEnabled = true

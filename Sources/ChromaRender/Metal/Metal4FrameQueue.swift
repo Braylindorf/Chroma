@@ -124,7 +124,7 @@ final class Metal4FrameQueue: @unchecked Sendable {
         private var heapResources: [any MTLResource] = []
         private var transient: [any MTLAllocation] = []
         private var resources: [ObjectIdentifier: any MTLResource] = [:]
-        private static let bufferBindingCount = 7
+        private static let bufferBindingCount = 8
         private var boundTextures = Array<ObjectIdentifier?>(repeating: nil, count: 8)
         private var boundBuffers = Array(repeating: UInt64(0), count: Slot.bufferBindingCount)
         private struct ConstantPage {

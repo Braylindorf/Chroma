@@ -78,6 +78,83 @@ import Testing
         #expect(ctx.commits == ["Move", "Move"])
     }
 
+    @Test(arguments: [false, true])
+    func moveCarriesTheTransformPivotIndependentlyOfTheMaskLink(linked: Bool) throws {
+        var layer = Layer.pixels("Offset", buffer: PixelBuffer(width: 30, height: 20, fill: selectionRed),
+                                 at: IntPoint(x: 10, y: 15))
+        layer.psdReferencePoint = SIMD2(12.125, 16.625)
+        let origin = IntPoint(x: 12, y: 18)
+        layer.mask = LayerMask(size: size, origin: origin)
+        layer.mask?.isLinked = linked
+        let ctx = SelectionTestContext(Document(size: size, layers: [layer]))
+        let move = ctx.tool(for: .move)
+        move.mouseDown(pointer(30, 25), ctx)
+        move.mouseUp(pointer(37, 23), ctx)
+        let moved = try #require(ctx.document.activeLayer)
+        #expect(moved.psdReferencePoint == SIMD2(19.125, 14.625))
+        #expect(moved.mask?.origin == (linked ? IntPoint(x: 19, y: 16) : origin))
+        let doubled = ImageOps.resizeImage(ctx.document, to: IntSize(width: 200, height: 160), interpolation: .nearestNeighbor)
+        #expect(doubled.activeLayer?.psdReferencePoint == SIMD2(38.25, 29.25))
+        ctx.document.updateLayer(layer.id) { $0.locks = .all }
+        move.mouseDown(pointer(30, 25), ctx)
+        move.mouseUp(pointer(40, 45), ctx)
+        #expect(ctx.document.activeLayer?.psdReferencePoint == moved.psdReferencePoint)
+        #expect(ctx.document.activeLayer?.raster?.offset == moved.raster?.offset)
+        #expect(ctx.commits == ["Move"])
+    }
+
+    @Test func aGroupPivotFollowsItsChildrenThroughNudgeAndFreeTransform() throws {
+        let child = Layer.pixels("Subject", buffer: PixelBuffer(width: 20, height: 20, fill: selectionRed),
+                                 at: IntPoint(x: 10, y: 10))
+        var group = Layer.group("Group", children: [child])
+        group.psdReferencePoint = SIMD2(12.125, 16.625)
+        let ctx = SelectionTestContext(Document(size: size, layers: [group]))
+        let move = ctx.tool(for: .move)
+        #expect(move.keyDown(.right, modifiers: .shift, ctx))
+        #expect(ctx.document.layer(child.id)?.raster?.offset == IntPoint(x: 20, y: 10))
+        #expect(ctx.document.layer(group.id)?.psdReferencePoint == SIMD2(22.125, 16.625))
+
+        ctx.options.selection.interpolation = .nearestNeighbor
+        SelectionTools.beginFreeTransform(ctx)
+        try #require(move.hasPendingState)
+        move.mouseDown(pointer(40, 30), ctx)
+        move.mouseUp(pointer(60, 50), ctx)
+        #expect(move.keyDown(.return, modifiers: [], ctx))
+        #expect(ctx.committedDocument.layer(child.id)?.raster?.contentBounds() == IntRect(x: 20, y: 10, width: 40, height: 40))
+        #expect(ctx.committedDocument.layer(group.id)?.psdReferencePoint == SIMD2(24.25, 23.25))
+        #expect(ctx.commits == ["Move", "Free Transform"])
+    }
+
+    @Test func aPivotAloneCannotMoveOrTransformAnEmptyGroup() {
+        var group = Layer.group("Empty")
+        group.psdReferencePoint = SIMD2(12.125, 16.625)
+        let ctx = SelectionTestContext(Document(size: size, layers: [group]))
+        let move = ctx.tool(for: .move)
+        #expect(move.keyDown(.right, modifiers: [], ctx))
+        SelectionTools.beginFreeTransform(ctx)
+        #expect(!move.hasPendingState)
+        #expect(ctx.document.layer(group.id)?.psdReferencePoint == group.psdReferencePoint)
+        #expect(ctx.commits.isEmpty)
+    }
+
+    @Test func pivotFollowsProjectionAndTheReachableWarpSurface() throws {
+        let rect = IntRect(x: 8, y: 4, width: 40, height: 20)
+        let quad = [CGPoint.zero, CGPoint(x: 40, y: 0), CGPoint(x: 30, y: 20), CGPoint(x: 10, y: 20)]
+        let map = try #require(ImageMapping(source: rect, quad: quad))
+        var layer = Layer.pixels("Paint")
+        layer.psdReferencePoint = SIMD2(48, 24)
+        #expect(VectorMaskGeometry.apply(&layer, mapping: map))
+        let moved = try #require(layer.psdReferencePoint)
+        #expect(abs(moved.x - 30) < 1e-9 && abs(moved.y - 20) < 1e-9)
+        let warp = try #require(WarpSurface(.identity, over: rect.cgRect, through: map.forward))
+        layer.psdReferencePoint = SIMD2(18, 14)
+        #expect(VectorMaskGeometry.bend(&layer, by: warp))
+        #expect(layer.psdReferencePoint == warp.point(SIMD2(0.25, 0.5)))
+        layer.psdReferencePoint = SIMD2(-100, 20)
+        #expect(VectorMaskGeometry.bend(&layer, by: warp))
+        #expect(layer.psdReferencePoint == SIMD2(-100, 20))
+    }
+
     @Test func moveAutoSelectsTopOpaqueLayerAndMovesMultipleLayers() {
         let bottom = Layer.pixels("Bottom", buffer: PixelBuffer(width: 30, height: 20, fill: selectionRed))
         let top = Layer.pixels("Top", buffer: PixelBuffer(width: 10, height: 10, fill: selectionBlue),

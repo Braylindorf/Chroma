@@ -311,7 +311,12 @@ import UniformTypeIdentifiers
                 #expect(try tiffTag(317, in: file) == (predicted ? 2 : nil))
                 let expectedICC = try RasterICC.read(raw, container: .tiff)
                 #expect(expectedICC != nil)
-                #expect(try RasterICC.read(file, container: .tiff) == expectedICC)
+                let icc = try RasterICC.read(file, container: .tiff)
+                if mode == .lab {
+                    #expect(try sameGeneratedLabProfile(#require(icc), #require(expectedICC)))
+                } else {
+                    #expect(icc == expectedICC)
+                }
                 let image = try image(destination), referenceImage = try self.image(baseline)
                 #expect(image.bitsPerComponent == referenceImage.bitsPerComponent)
                 #expect(image.dataProvider?.data as Data? == referenceImage.dataProvider?.data as Data?)

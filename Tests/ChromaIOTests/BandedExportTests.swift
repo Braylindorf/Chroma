@@ -6,6 +6,20 @@ import UniformTypeIdentifiers
 @testable import ChromaIO
 
 @Suite struct BandedExportTests {
+    @Test func oversizedMergedImageStopsBeforeReadingAnotherBand() throws {
+        let pixels = fixture(transparent: false)
+        let source = FixtureBands(pixels, failAfter: 4)
+        try withIOTestDirectory { directory in
+            let url = directory.appending(path: "Banded.psd")
+            DocumentIO.$psdByteLimit.withValue(8) {
+                #expect(throws: PSDSizeLimit.bytes) {
+                    try DocumentIO.writePSD(Document(size: pixels.size), composite: source, to: url)
+                }
+            }
+            #expect(!FileManager.default.fileExists(atPath: url.path))
+        }
+    }
+
     @Test(arguments: [false, true], [false, true])
     func mergedPSDPreservesBytes(sixteenBit: Bool, transparent: Bool) throws {
         let pixels = fixture(transparent: transparent)
@@ -81,7 +95,7 @@ import UniformTypeIdentifiers
     }
 
     @Test(arguments: [false, true])
-    func floatCompositePNGQuantizesDirectlyToOutputDepth(sixteenBit: Bool) {
+    func floatCompositePNGQuantizesDirectlyToOutputDepth(sixteenBit: Bool) throws {
         let pixels: [SIMD4<Float>] = [
             SIMD4(0.000_013, 0.31, 0.129_831, 1),
             SIMD4(0.100_013, 0.375, 0.721, 0.75),
@@ -92,7 +106,7 @@ import UniformTypeIdentifiers
         ]
         var options = ExportOptions()
         options.sixteenBit = sixteenBit
-        let layout = RasterExportLayout(format: .png, profile: .system(.sRGB), options: options)
+        let layout = try RasterExportLayout(format: .png, profile: .system(.sRGB), options: options)
         let maximum: Float = sixteenBit ? 65_535 : 255
         let expected = pixels.flatMap { pixel -> [UInt16] in
             let color = RGBA(premultiplied: pixel).simd

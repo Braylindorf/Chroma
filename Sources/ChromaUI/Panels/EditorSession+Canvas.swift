@@ -17,8 +17,7 @@ extension Document {
     /// Index of the Background layer: the bottom layer when it is a pixel layer locked in position (as File ▸ New and
     /// imports make it), else nil.
     var backgroundLayerIndex: Int? {
-        guard let first = layers.first, first.kind == .pixels, first.locks.contains(.position) else { return nil }
-        return 0
+        layers.first?.isBackgroundLayer == true ? 0 : nil
     }
 
     /// Native recipe at the Background layer's top-left pixel.

@@ -88,11 +88,8 @@ func patternFillDisplayBackendsAndCPUAgree(configuration: (ColorMode, PixelForma
         for y in 0..<read.height {
             for x in 0..<read.width {
                 let origin = grid.covering(rect).origin
-                let start = IntPoint(x: (origin.x + x) * factor, y: (origin.y + y) * factor)
-                let center = SIMD2(
-                    Double(start.x + min(start.x + factor, doc.size.width)) / 2,
-                    Double(start.y + min(start.y + factor, doc.size.height)) / 2)
-                var expected = reference.pixel(at: center)
+                let cell = IntRect(x: (origin.x + x) * factor, y: (origin.y + y) * factor, width: factor, height: factor)
+                var expected = reference.pixel(over: cell.intersection(doc.bounds))
                 if mode == .grayscale {
                     let y = expected.x * 0.299 + expected.y * 0.587 + expected.z * 0.114
                     expected = SIMD4(y, y, y, expected.w)
@@ -120,7 +117,8 @@ func patternFillDisplayBackendsAndCPUAgree(configuration: (ColorMode, PixelForma
         #expect(texture.width == region.width)
         #expect(texture.height == region.height)
         let result = try renderer.samplePrecise(doc, in: region)
-        #expect(result.colors.allSatisfy { $0 == SIMD4(0.5, 0.5, 0.5, 1) })
+        // A byte tile averages to whole codes, and half a code rounds up.
+        for color in result.colors { expectPixel(color, SIMD4(128, 128, 128, 255) / 255, tolerance: 0.0003) }
     }
 }
 

@@ -127,6 +127,11 @@ pointer; the rule is to keep event-rate state out of *unrelated* view bodies. Fo
 every event, use an AppKit view or layer fed outside observation, as the status-bar readout, the canvas
 overlay (`session.onOverlayInvalidate`) and the grid do.
 
+For a tool with a single brush outline, `CanvasNSView.updateBrushOutline` updates just the
+pointer and pressure marks. A change of tool, a sampling crosshair or another overlay item
+requires the full refresh. Gestures apply their viewport synchronously. The queued observation
+callback skips a viewport already applied to the renderer, overlay, text editor and rulers.
+
 **Canvas view aids.** View ▸ Extras (⌘H) gates the grid, guides, smart guides, slice and sampler marks,
 artboard outlines, selection edges, passive path geometry, and hovered bounds for one window. The individual
 show settings keep their values. Turning a show setting on also enables Extras in that window. Rulers, the
@@ -146,9 +151,18 @@ a stroke through SwiftUI costs main-thread layout work on a large document. Thei
 `PanelControlsAppKit.swift` and `LayersListControls.swift`. Both versions of a control read the same
 tokens to stay visually identical.
 
+Command-clicking the active layer out of a multi-selection activates the nearest selected row in
+the Layers panel. Ties go to the row above it. When all remaining selections are inside collapsed
+groups, the first selected layer in document traversal order becomes active.
+
 Wrap new main-thread work in the `PerfSignpost` categories (`input`, `commit`, `panels`, `overlay`) and check
 it with View ▸ Show Performance HUD. `CommitObservationTests` and `ResponsivenessTests` assert which models a
 commit writes.
+
+The HUD and responsiveness probe install a drawable presentation callback only while measuring.
+Paint timestamps travel with the published pixels through preparation. Pan timestamps follow the
+viewport used for the draw. The HUD counts displayed frames, including refinement frames, and
+updates latency only when the frame carries an input. See [the probe](../testing-and-diagnostics.md#responsiveness-probe-scriptsprobesh-passes-keyvalue-arguments-through).
 
 ## Menus, commands and dialogs
 
@@ -190,7 +204,11 @@ commit writes.
   not in `onDisappear`: SwiftUI may not call that for a closed sheet, and calls it only after the closing animation.
   A dialog that edits the document itself (Layer Style, Global Light) gives the session `revertDialogEdits` for this.
 - `openLayerStyle` finishes pending tool edits once nothing refuses the dialog. `LayerStyleEditor` copies the layer's
-  style when it is made and writes the copy back whole, so an edit that lands later would be undone in part.
+  style when it is made and writes the copy back whole, so an edit that lands later would be undone in part. It writes
+  only what was changed in the dialog, so OK leaves the layer's other values as they are by then, and Cancel does too.
+  A conversion that is already running can still finish while the dialog is open. The editor's reasons follow the document
+  for that. It writes no value the document refuses, and OK records no step for one, so an adjustment layer keeps a style
+  that came with a file.
 - File flows (open, save, export, close with unsaved changes) are in `DocumentActions.swift`. Writes run off
   the main thread on a value copy of the document; see [Files](files.md).
 - Open, Finder and Open Recent queue multipicture files through `DocumentActions`. [`RasterPagesDialog`](../../Sources/ChromaUI/Dialogs/RasterPagesDialog.swift)
@@ -418,11 +436,25 @@ storage the caches know. Choosing another pattern converts its pixels and keeps 
 the layer's own pattern, which stays when its preset is renamed or deleted. `PatternPicker` is the menu in Fill's dialog
 too. An edit first ends a transform or drag on the canvas, then changes only its own setting, so the move stays.
 
+### Blending Options
+
+Layer Style's first page edits a layer's blend mode, Opacity and Fill, its two
+[blending groups](rendering.md#blending-groups) and the two switches that let a mask hide effects.
+`EditorSession.setLayerBlendingLive` applies them and refuses the last four where effects are refused. Blend Clipped Layers
+as Group and Blend Interior Effects as Group stay available on a layer without clipped layers or effects, because people set
+them first, and on groups and artboards, which draw them. Copying or dragging a layer's style takes only the effects along,
+none of these settings.
+
 ### Pattern Overlay
 
 Layer Style's Pattern Overlay page and a Pattern Fill layer's Properties show the same `PatternFillControls`, each with its
 own Scale row. The dialog edits one layer live through `LayerStyleEditor`, as it does every effect, and a drag keeps the
 overlay's pixel storage. Choosing a pattern gives its pixels the document's colors and depth at once.
+
+During a placement edit, `EditorSession.redrawPattern` sends the canvas a temporary copy that uses
+the smooth pyramid when zoomed out or turning a large or enlarged tile. The live document keeps the
+exact placement for tools, history and files. Releasing the control or pausing restores the exact
+view. Thumbnails compute the same averaged samples across at most four workers.
 
 This effect has no factory settings, because it needs a pattern. A new one gets the preset its saved default names, then
 the selected one, then any that can fill a layer (`EditorSession.newOverlayPattern`). With none, the menu items, the list
@@ -448,6 +480,10 @@ supplies the guard and `MenuFacts` publishes active-layer availability.
 The Hue/Saturation editor in Properties and the destructive dialog selects Master or a named hue
 range above the three sliders. The picker marks edited ranges and is disabled during Colorize,
 when the sliders edit Master. Reset restores the entire adjustment.
+
+A Vibrance, Hue/Saturation, Brightness/Contrast or Selective Color layer that keeps an [earlier formula](files.md#adjustment-formulas)
+also shows a switch that turns it off. Reset gives such a layer default settings with the current formula, as its help says,
+and Undo brings the earlier one back.
 
 A shape's X, Y, W and H in Properties (`ShapeFrameFields`) show `ShapeContent.frame`
 ([`ShapeFrame.swift`](../../Sources/ChromaTools/Vector/ShapeFrame.swift)): the box of the outline as drawn, with the
@@ -496,7 +532,8 @@ is why the picker watches the dialog itself.
 ### Color Range
 
 [`ColorRangeDialog`](../../Sources/ChromaUI/Dialogs/ColorRangeDialog.swift) reads the composite once, when it opens or
-the document changes (`EditorSession.colorRangeSource`). Samples, the pictures and OK all use the same codes. The
+the document changes (`EditorSession.colorRangeSource`). Opening it finishes pending tool edits once nothing refuses it,
+except a selection being outlined, which changes nothing it reads. Samples, the pictures and OK all use the same codes. The
 matching rule is in [Selection tools](editing.md#selection-tools).
 
 - Three eyedroppers use `CanvasPicker`: one replaces the colors, one adds and one removes. With the first, Shift adds and
@@ -574,7 +611,7 @@ the old ones, and version a key (`.v2`) when its shape changes.
 | State | Where it is stored | Owner |
 | --- | --- | --- |
 | Dock layout | `UserDefaults` `chroma.workspaceLayout.v2` (migrates `.v1`) | `Workspace/WorkspaceLayout.swift` |
-| New Document templates, last category and units | `chroma.documentTemplates`, `chroma.newDocument.*` | `Dialogs/DocumentTemplates.swift`, `NewDocumentDialog.swift` |
+| New Document templates, last category and units | `chroma.documentTemplates`, `chroma.newDocument.*`. The first save after a partial or failed read appends the original list to `chroma.documentTemplates.unreadable`. | `Dialogs/DocumentTemplates.swift`, `NewDocumentDialog.swift`, `Panels/PresetStorage.swift` |
 | Rulers, grid, guides, units | `chroma.rulerUnit`, `chroma.resolutionUnit`, `chroma.gridSettings`, `chroma.guideAppearance`, `chroma.showRulers`, `chroma.showGrid`, `chroma.showPixelGrid` | `Canvas/CanvasPreferences.swift`, `EditorSession` |
 | Properties aspect lock and open sections | `chroma.properties.canvasAspectLocked`, `chroma.properties.open.<section>` | `Canvas/CanvasPreferences.swift` |
 | Document window tabs and sizing, appearance, history steps (10 to 500) | `chroma.openDocumentsAsTabs`, `chroma.openDocumentsFillScreen`, `ChromaAppearance` (`system`, `light` or `dark`), `chroma.historyLimit` | `Settings/GeneralPreferences.swift` |
@@ -593,8 +630,17 @@ the old ones, and version a key (`.v2`) when its shape changes.
 | Performance HUD | `chroma.showPerformanceHUD` | `Canvas/PerformanceHUD.swift` |
 
 Projects keep files as bookmarks plus a last known path, so a renamed or moved document still opens and a
-missing one can be located again. Removing anything from a project or from Recent never touches the file on
-disk. The store path includes the bundle ID, so the probe and benchmark copies of the app keep their own.
+missing one can be located again. Add, Move To, drops and Locate keep one reference per standardized path in
+each project. If the path is already there, its existing reference moves to the requested folder, including
+the original subfolder of a moved tree. Removing anything from a project or from Recent never touches the
+file on disk. The store path includes the bundle ID, so the probe and benchmark copies of the app keep their own.
+Only the latest outstanding lookup for a file can update its path, bookmark or missing flag. Locate and
+opening a file supersede any pending check for that reference.
+
+An absent project store starts an empty library. If decoding fails, Chroma moves the original to a unique
+`Projects.unreadable-<UUID>.json` beside it before saving new projects. If reading or moving fails, the
+Start window warns that project changes stay in memory for this session and leaves the store untouched.
+
 Guide positions belong to the `Document`, guide appearance is an app preference, and
 `EditorSession.showGuides` controls visibility per window.
 
@@ -602,7 +648,7 @@ The app delegate gives `AppModel.shared` the stored `GeneralPreferences` and app
 `AppModel` without a delegate keeps them in memory. `CHROMA_APPEARANCE`, then the launch argument `-ChromaAppearance`,
 win over the saved appearance; the Settings control is then disabled and says why.
 
-Tests must not write the real defaults: use `TestDefaults.make(_:)` in `Tests/ChromaIntegrationTests`.
+Tests must not write the real defaults: use `TestDefaults.make(_:)` in `Tests/ChromaTestSupport`.
 
 The ruler unit does not affect pointer coordinates in the Info panel (`Panels/ViewPanels.swift`) or the
 status bar (`Workspace/StatusBar.swift`). Both use document pixels. The Ruler's options-bar readout
@@ -665,6 +711,7 @@ the running app ([Testing and diagnostics](../testing-and-diagnostics.md)).
 | `GradientFillLayerTests.swift`, `GradientFillDispatchTests.swift`, `GradientFillRowTests.swift` | Gradient Fill layers from the footer and Properties in every mode: pixels, one step per drag, undo, typed numbers, presets, stop colors, locks, refusals; the row's picture and when it is drawn again; the Layer Style dialog's Gradient Overlay |
 | `PatternFillLayerTests.swift`, `PatternFillDispatchTests.swift`, `PatternFillWorkflowTests.swift` | Pattern Fill layers from the footer and Properties in every mode: the canvas against the engine's sampler and Fill with Pattern, one step per drag, undo, typed numbers, another pattern, a move still open, masks, the row's picture, files, locks, refusals |
 | `PatternOverlayDialogTests.swift` | Pattern Overlay in the Layer Style dialog, opened from the menus, in RGB, Grayscale and Lab: the canvas against the engine's sampler, live drags, OK, Cancel, Preview, an empty library, a deleted or damaged preset, saved defaults, files, refusals |
+| `LayerStyleGroupSettingsTests.swift` | Blend Clipped Layers as Group and Blend Interior Effects as Group: live display against a fresh drawing on both backends, OK, Cancel, Preview, files, refusals, names, room in the dialog, Merge Down's reason |
 | `DockWorkspaceTests.swift` | Dock layout persistence and migration |
 | `DockArrangementTests.swift`, `DockTabDragTests.swift` | A moved tab losing or repeating a panel, group heights, selection or hidden panels; drags, clicks, Escape, menus and accessibility actions on the real tabs; an edit lost with its panel |
 | `VectorMaskPathEditingTests.swift` | Each path tool and contour operation on a vector mask against an outline drawn from scratch, through transforms, in every mode and kind of layer; interrupted drags, undo, locks, files; its row, names and buttons as VoiceOver reads them |

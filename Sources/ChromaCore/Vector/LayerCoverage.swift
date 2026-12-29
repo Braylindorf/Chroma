@@ -321,7 +321,7 @@ public extension Document {
         let layer = try vectorMaskEditLayer(id)
         guard let vector = layer.vectorMask else { return }
         let coverage = LayerCoverage(layer)
-        let mask = vector.affectsCoverage ? try coverage.rasterized(word: bitDepth == .sixteen) : layer.mask
+        let mask = vector.affectsCoverage ? try coverage.rasterized(word: bitDepth == .sixteen || bitDepth == .thirtyTwo) : layer.mask
         updateLayer(id) {
             $0.vectorMask = nil
             $0.mask = mask

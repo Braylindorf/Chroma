@@ -56,6 +56,7 @@ private struct SnapshotsSection: View {
                     }
                     .padding(.vertical, Theme.space1)
                 }
+                .modifier(ReturnsKeyboard(session: session, isFocused: focused))
                 .frame(maxHeight: CGFloat(rows.count) * Theme.rowHeight + 2 * Theme.space1)
                 .onChange(of: selected) { _, id in if let id { proxy.scrollTo(id) } }
             }
@@ -82,6 +83,28 @@ private struct SnapshotsSection: View {
         case .return: if let i { renaming = rows[i].id }
         default: if let i { session.deleteSnapshot(rows[i].id) }
         }
+    }
+}
+
+/// A press in a list gives the list the keyboard, whose keys would then act on the list instead of the canvas. The canvas
+/// gets it back at once, and again when the press ends. A name being typed keeps it.
+private struct ReturnsKeyboard: ViewModifier {
+    let session: EditorSession
+    /// Whether the list has the keyboard.
+    let isFocused: Bool
+    @GestureState private var isPressed = false
+
+    func body(content: Content) -> some View {
+        content
+            .simultaneousGesture(DragGesture(minimumDistance: 0).updating($isPressed) { _, pressed, _ in pressed = true }
+                .onEnded { _ in giveBack() })
+            // The list takes the keyboard some time after the press begins.
+            .onChange(of: isPressed && isFocused) { _, taken in if taken { giveBack() } }
+    }
+
+    private func giveBack() {
+        guard !TextResponder.isText((session.canvasHost as? CanvasNSView)?.window?.firstResponder) else { return }
+        CanvasFocus.restore(in: session)
     }
 }
 
@@ -145,6 +168,11 @@ private struct SnapshotRow: View, Equatable {
     }
 }
 
+/// A click on a row that counts however long the button is down, if it is let go on the row. A tap has a time limit.
+private func click(in size: CGSize, _ action: @escaping () -> Void) -> some Gesture {
+    DragGesture(minimumDistance: 0).onEnded { if CGRect(origin: .zero, size: size).contains($0.location) { action() } }
+}
+
 /// Clicks, the context menu and the same actions for assistive apps. A row being renamed has only its field.
 private struct SnapshotActions: ViewModifier {
     var isRenaming: Bool
@@ -154,15 +182,17 @@ private struct SnapshotActions: ViewModifier {
     var rename: () -> Void
     var newDocument: () -> Void
     var delete: () -> Void
+    @State private var size = CGSize.zero
 
     func body(content: Content) -> some View {
         if isRenaming {
             content
         } else {
             content
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
                 // A double-click renames without restoring first, so a click restores when no second one follows. By then the
                 // selection and the keyboard may have moved on, and the restore leaves them alone.
-                .gesture(TapGesture(count: 2).onEnded(rename).exclusively(before: TapGesture().onEnded(restore)))
+                .gesture(TapGesture(count: 2).onEnded(rename).exclusively(before: click(in: size, restore)))
                 // A press gives the list the keyboard, so its end selects and gives it back at once, however long it was and
                 // wherever it ends. Placed before the taps, this would keep them from ending.
                 .simultaneousGesture(DragGesture(minimumDistance: 0).onEnded { _ in select() })
@@ -271,8 +301,7 @@ private struct HistorySteps: View {
                 }
                 .padding(.vertical, Theme.space1)
             }
-            // A click gives the list the keyboard. The arrows would then change the step instead of acting on the canvas.
-            .simultaneousGesture(TapGesture().onEnded { CanvasFocus.restore(in: session) })
+            .modifier(ReturnsKeyboard(session: session, isFocused: focused))
             .onChange(of: current) { _, i in
                 if let e = history.entries[safe: i] { proxy.scrollTo(e.id) }
             }
@@ -299,6 +328,7 @@ private struct HistoryRow: View, Equatable {
     var action: () -> Void
     var newDocument: () -> Void
     @State private var hovering = false
+    @State private var size = CGSize.zero
 
     static func == (a: Self, b: Self) -> Bool {
         a.name == b.name && a.index == b.index && a.isFirst == b.isFirst && a.isCurrent == b.isCurrent && a.isFuture == b.isFuture
@@ -322,7 +352,8 @@ private struct HistoryRow: View, Equatable {
         .background(isCurrent ? Theme.selectedTint : (hovering ? Theme.hoverTint : .clear))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
-        .onTapGesture(perform: action)
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+        .gesture(click(in: size, action))
         .contextMenu { Button("New Document from Step", action: newDocument) }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isCurrent ? [.isButton, .isSelected] : .isButton)

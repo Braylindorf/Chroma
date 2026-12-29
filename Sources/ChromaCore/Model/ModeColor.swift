@@ -102,7 +102,7 @@ extension Document {
         let projection = ModeProjection(mode: mode)
         for i in result.layers.indices {
             try Task.checkCancellation()
-            result.layers[i].narrowLayerMasks()
+            if format == .rgba8 { result.layers[i].narrowLayerMasks() }
             result.layers[i].constrain(projection, format: format, previous: nil, projectsExactSource: true)
         }
         result.colorMode = mode
@@ -126,6 +126,7 @@ extension Document {
             for i in layers.indices {
                 layers[i].constrain(color, format: format, previous: nil)
                 if format == .rgba16u { layers[i].convertRasters(to: format) }
+                if format == .rgba8 { layers[i].narrowLayerMasks() }
             }
         }
         pixelFormat = format
@@ -257,6 +258,17 @@ private extension Layer {
     @discardableResult
     mutating func constrain(_ projection: ModeProjection, format destination: PixelFormat, previous: [LayerID: Layer]?,
                             projectsExactSource: Bool = false) -> Bool {
+        var changed = false
+        editTree { layer in
+            if layer.constrainLayer(projection, format: destination, previous: previous, projectsExactSource: projectsExactSource) {
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    private mutating func constrainLayer(_ projection: ModeProjection, format destination: PixelFormat,
+                                         previous: [LayerID: Layer]?, projectsExactSource: Bool) -> Bool {
         let baseline = previous?[id]
         var changed = false
         if let style, style != baseline?.style {
@@ -278,14 +290,7 @@ private extension Layer {
                 changed = true
             }
         }
-        if var children {
-            for i in children.indices {
-                if children[i].constrain(projection, format: destination, previous: previous,
-                                         projectsExactSource: projectsExactSource) { changed = true }
-            }
-            if changed || previous == nil { withChildren { $0 = children } }
-            return changed
-        }
+        if children != nil { return changed }
 
         let old = baseline?.raster?.surface
         withRaster { raster in

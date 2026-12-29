@@ -80,22 +80,27 @@ struct ScrubField: View {
     private var scrub: some Gesture {
         DragGesture(minimumDistance: 2)
             .onChanged { g in
-                if dragStart == nil { dragStart = value * scale }
+                let start = dragStart ?? value
+                dragStart = start
                 let span = displayRange.upperBound - displayRange.lowerBound
                 // ~300 pt covers the whole range, never finer than one display step per point.
                 var perPoint = max(span / 300, step)
                 if let increment { perPoint = increment }
                 if NSEvent.modifierFlags.contains(.shift) { perPoint *= 10 }
                 if NSEvent.modifierFlags.contains(.option) { perPoint = increment.map { $0 / 10 } ?? step }
-                let v = (dragStart ?? 0) + Double(g.translation.width) * perPoint
-                if commitsOnDragEnd {
+                let v = start * scale + Double(g.translation.width) * perPoint
+                if bounded(v) == bounded(start * scale) {
+                    // Back at the start: the exact value, which can be finer than its number.
+                    if !commitsOnDragEnd, value != start { value = start }
+                    show(format(start))
+                } else if commitsOnDragEnd {
                     show(format(bounded(v) / scale))
                 } else {
                     set(display: v)
                 }
             }
             .onEnded { _ in
-                if commitsOnDragEnd, let v = Double(text) { set(display: v) }
+                if commitsOnDragEnd, let v = Double(text), text != dragStart.map(format) { set(display: v) }
                 dragStart = nil
             }
     }

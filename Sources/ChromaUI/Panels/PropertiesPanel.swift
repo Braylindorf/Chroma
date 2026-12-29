@@ -164,10 +164,10 @@ private struct TextEditorFields: View {
     }
 
     private func percent(_ label: String, _ attribute: WritableKeyPath<TextRunStyle, Double?>, help: String) -> CharacterNumberRow {
-        let range = TextRunStyle.scaleRange
+        let range = TextRunStyle.scaleRange, first = characters.first[keyPath: attribute] ?? 1
         return CharacterNumberRow(label: label, value: characters.shared[keyPath: attribute].map { $0 * 100 },
-                                  first: (characters.first[keyPath: attribute] ?? 1) * 100, range: range.lowerBound * 100...range.upperBound * 100,
-                                  precision: 1, unit: "%", perPoint: 1, help: help, set: { set(attribute, $0 / 100) }, onCommit: onCommit)
+                                  first: first * 100, range: range.lowerBound * 100...range.upperBound * 100,
+                                  precision: 1, unit: "%", perPoint: 1, help: help, set: { set(attribute, $0 == first * 100 ? first : $0 / 100) }, onCommit: onCommit)
     }
 
     /// A number of the paragraph's, which is never mixed.
@@ -362,7 +362,7 @@ private struct ShapeEditorFields: View {
             case .polygon(let sides, let inset):
                 NumericSliderRow(label: "Sides", int: Binding(get: { sides }, set: { shape.kind = .polygon(sides: $0, starInset: inset) }),
                                  range: 3...100, onCommit: onCommit)
-                NumericSliderRow(label: "Star inset", value: Binding(get: { inset * 100 }, set: { shape.kind = .polygon(sides: sides, starInset: $0 / 100) }),
+                NumericSliderRow(label: "Star inset", value: Binding(get: { inset }, set: { shape.kind = .polygon(sides: sides, starInset: $0) }).inPercent(),
                                  range: 0...99, unit: "%", onCommit: onCommit)
             case .line(let a, let b):
                 Toggle("Arrow at start", isOn: Binding(get: { a }, set: { shape.kind = .line(arrowStart: $0, arrowEnd: b); onCommit() })).toggleStyle(.chroma)
@@ -551,7 +551,7 @@ private struct GradientFillProperties: View {
                     }
                     AngleRow(angle: b.angle.whole(shows: normalizedAngle), labelWidth: Self.labelWidth,
                              help: "The direction the gradient runs", onCommit: commit)
-                    NumericSliderRow(label: "Scale", value: Binding(get: { b.wrappedValue.scale * 100 }, set: { b.wrappedValue.scale = max($0, 1) / 100 }).whole(),
+                    NumericSliderRow(label: "Scale", value: Binding(get: { b.wrappedValue.scale }, set: { b.wrappedValue.scale = max($0, 0.01) }).inPercent().whole(),
                                      range: scaleRange, unit: "%", scale: .power(3), help: "The gradient's length against the layer", onCommit: commit)
                     VStack(alignment: .leading, spacing: 0) {
                         HStack(spacing: Theme.space4) {

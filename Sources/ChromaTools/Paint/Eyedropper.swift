@@ -106,7 +106,7 @@ final class Eyedropper: Tool {
             return
         }
         sampling = Sampling(source: source, bounds: doc.bounds, size: clamp(options.eyedropperSampleSize, 1, 101) | 1,
-                            foreground: ctx.foregroundColor, background: ctx.backgroundColor)
+                            foreground: ctx.storedSwatch(background: false), background: ctx.storedSwatch(background: true))
         sample(event, ctx)
     }
 
@@ -147,8 +147,10 @@ final class Eyedropper: Tool {
         guard let sampling else { commitPending(ctx); return }
         samples?.cancel()
         samples = nil
-        ctx.foregroundColor = sampling.foreground
-        ctx.backgroundColor = sampling.background
+        for (color, background) in [(sampling.foreground, false), (sampling.background, true)]
+        where ctx.storedSwatch(background: background) != color {
+            ctx.restoreSwatch(color, background: background)
+        }
         endPress(ctx)
     }
 

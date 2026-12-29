@@ -137,11 +137,130 @@ func blendModeMatchesMetal(_ mode: BlendMode) throws {
     for y in 0..<size.height {
         for x in 0..<size.width {
             let expected = BlendMath.composite(src: source.pixel(x, y), dst: backdrop.pixel(x, y),
-                mode: mode, opacity: fg.opacity * fg.fillOpacity, dissolveNoise: dissolveNoise(x, y))
+                mode: mode, opacity: fg.opacity, fill: fg.fillOpacity, dissolveNoise: dissolveNoise(x, y))
             worst = max(worst, simd_reduce_max(simd_abs(expected - output.pixel(x, y))))
         }
     }
     #expect(worst <= 1.0 / 255 + 0.0005, "Maximum error for \(mode): \(worst)")
+}
+
+/// The modes whose Fill weakens the source color, with the color that leaves the backdrop alone.
+private let scaledFillModes: [(mode: BlendMode, neutral: Float)] = [
+    (.colorBurn, 1), (.linearBurn, 1), (.colorDodge, 0), (.linearDodge, 0), (.vividLight, 0.5),
+]
+
+@Test(arguments: [PixelFormat.rgba8, .rgba16f, .rgba16u, .rgba32f])
+func fillMovesBurnAndDodgeSourcesTowardTheirNeutralColor(_ format: PixelFormat) {
+    let nearWhite = SIMD4<Float>(1, 0.996, 0.99, 1), blue = SIMD4<Float>(0.004, 0.32, 0.95, 1)
+    let samples: [(backdrop: SIMD4<Float>, source: SIMD4<Float>)] = [
+        (nearWhite, blue), (SIMD4(0.2, 0.5, 0.8, 1), SIMD4(0.9, 0.5, 0.1, 1)),
+        (SIMD4(0.7, 0.35, 0.05, 1), SIMD4(0.3, 0.75, 0.6, 1) * 0.5), (SIMD4(0.6, 0.2, 0.9, 1), .zero),
+        (.zero, SIMD4(0.8, 0.4, 0.2, 1) * 0.6), (SIMD4(0.5, 0.25, 0.75, 1) * 0.4, SIMD4(0.8, 0.4, 0.2, 1) * 0.6),
+    ]
+    let size = IntSize(width: samples.count, height: 1)
+    var lower = PixelBuffer(size: size), upper = PixelBuffer(size: size)
+    for (x, sample) in samples.enumerated() {
+        lower.setPixel(x, 0, sample.backdrop)
+        upper.setPixel(x, 0, sample.source)
+    }
+    var mask = LayerMask(size: size)
+    mask.buffer[1, 0] = 128
+    for (mode, neutral) in scaledFillModes {
+        for fill in [Float(0), 0.25, 0.5, 0.8] {
+            let bottom = Layer.pixels("Backdrop", buffer: lower, format: format)
+            var top = Layer.pixels("Source", buffer: upper, format: format)
+            (top.blendMode, top.fillOpacity, top.opacity, top.mask) = (mode, fill, 0.75, mask)
+            let document = Document(size: size, pixelFormat: format, layers: [bottom, top])
+            let rendered = Compositor().flatten(document)
+            let reference = CPUComposite(document)
+            for x in samples.indices {
+                let point = IntPoint(x: x, y: 0)
+                let b = bottom.raster!.pixel(atDocument: point), s = top.raster!.pixel(atDocument: point)
+                let alpha = s.w * 0.75 * (x == 1 ? 128.0 / 255 : 1)
+                var expected = b
+                if alpha > 0 {
+                    let straight = SIMD3(s.x, s.y, s.z) / s.w
+                    let under = b.w > 0 ? SIMD3(b.x, b.y, b.z) / b.w : .zero
+                    let blended = BlendMath.blendColor(under, neutral + (straight - neutral) * fill, mode)
+                    // Where nothing lies below, there is no color to blend with and Fill is coverage.
+                    let rgb = SIMD3(b.x, b.y, b.z) * (1 - alpha) + blended * alpha * b.w + straight * alpha * fill * (1 - b.w)
+                    expected = SIMD4(rgb, b.w + alpha * fill * (1 - b.w))
+                }
+                let label = "\(mode) at \(fill), pixel \(x)"
+                #expect(simd_reduce_max(simd_abs(rendered.pixel(x, 0) - expected)) <= 1.5 / 255, "\(label) on Metal")
+                #expect(simd_reduce_max(simd_abs(reference.pixel(at: point) - expected)) <= 1.5 / 255, "\(label) on the CPU")
+            }
+        }
+    }
+}
+
+@Test func halfFilledVividLightKeepsNearWhiteHighlights() {
+    let size = IntSize(width: 1, height: 1)
+    let highlight = RGBA(r: 0.996, g: 0.996, b: 0.996), blue = RGBA(r: 0.002, g: 0.32, b: 0.95)
+    var top = Layer(name: "Blue", content: .solidColor(blue))
+    (top.blendMode, top.fillOpacity) = (.vividLight, 0.5)
+    let document = Document(size: size, layers: [Layer(name: "Highlight", content: .solidColor(highlight)), top])
+    let result = Compositor().flatten(document).pixel(0, 0)
+    #expect(simd_reduce_min(result) >= 0.98, "\(result)")
+}
+
+@Test func scaledFillAgreesInGroupsClippingStacksAndAdjustments() {
+    let size = IntSize(width: 32, height: 1)
+    var ramp = PixelBuffer(size: size), paint = PixelBuffer(size: size), clipped = PixelBuffer(size: size)
+    for x in 0..<size.width {
+        let t = Float(x) / 31, a = Float(x % 8) / 7
+        ramp.setPixel(x, 0, SIMD4(t, 1 - t, t * t, 1) * (x < 24 ? 1 : 0.5))
+        paint.setPixel(x, 0, SIMD4((1 - t) * a, 0.3 * a, t * a, a))
+        clipped.setPixel(x, 0, SIMD4(0.45, 0.05, 0.25, 0.5))
+    }
+    for (mode, _) in scaledFillModes {
+        var base = Layer.pixels("Paint", buffer: paint)
+        (base.blendMode, base.fillOpacity, base.opacity) = (mode, 0.4, 0.9)
+        var clip = Layer.pixels("Clipped", buffer: clipped)
+        clip.isClippingMask = true
+        (clip.blendMode, clip.fillOpacity) = (mode, 0.7)
+        var group = Layer.group("Group", children: [.pixels("Paint", buffer: paint)])
+        (group.blendMode, group.fillOpacity) = (mode, 0.4)
+        var adjustment = Layer(name: "Invert", content: .adjustment(.invert))
+        (adjustment.blendMode, adjustment.fillOpacity) = (mode, 0.4)
+        for upper in [[base, clip], [group], [adjustment]] {
+            let document = Document(size: size, layers: [.pixels("Ramp", buffer: ramp)] + upper)
+            let rendered = Compositor().flatten(document), reference = CPUComposite(document)
+            let worst = (0..<size.width).map {
+                simd_reduce_max(simd_abs(rendered.pixel($0, 0) - reference.pixel(at: IntPoint(x: $0, y: 0))))
+            }.max() ?? 1
+            #expect(worst <= 1.5 / 255, "\(mode) \(upper[0].name): \(worst)")
+        }
+    }
+}
+
+/// The effects take the content after Fill has faded it, whatever the blend mode.
+@Test func fillFadesTheContentOfALayerWithEffects() {
+    let size = IntSize(width: 2, height: 1)
+    var ground = PixelBuffer(size: size)
+    ground.setPixel(0, 0, SIMD4(0.8, 0.6, 0.4, 1))
+    var style = LayerStyle(), overlay = ColorOverlayEffect()
+    overlay.opacity = 0 // On, and nothing to see.
+    style.colorOverlay = overlay
+    for (mode, _) in scaledFillModes {
+        var top = Layer(name: "Styled", content: .solidColor(RGBA(r: 0.3, g: 0.7, b: 0.5)))
+        (top.blendMode, top.fillOpacity, top.style) = (mode, 0.4, style)
+        let document = Document(size: size, pixelFormat: .rgba32f, layers: [.pixels("Ground", buffer: ground), top])
+        let rendered = Compositor().flatten(document), reference = CPUComposite(document)
+        for x in 0..<size.width {
+            let shown = rendered.pixel(x, 0), color = reference.pixel(at: IntPoint(x: x, y: 0))
+            #expect(simd_reduce_max(simd_abs(shown - color)) <= 1.5 / 255, "\(mode), pixel \(x): \(color) for \(shown)")
+        }
+    }
+}
+
+@Test func fillStillFadesTheOtherModes() {
+    let backdrop = SIMD4<Float>(0.2, 0.7, 0.4, 1), source = SIMD4<Float>(0.9, 0.2, 0.15, 1)
+    let scaled = Set(scaledFillModes.map(\.mode))
+    for mode in BlendMode.allCases where !scaled.contains(mode) {
+        #expect(BlendMath.composite(src: source, dst: backdrop, mode: mode, opacity: 0.5, fill: 0.5, dissolveNoise: 0.3)
+            == BlendMath.composite(src: source, dst: backdrop, mode: mode, opacity: 0.25, dissolveNoise: 0.3), "\(mode)")
+    }
 }
 
 private func dissolveNoise(_ x: Int, _ y: Int) -> Float {

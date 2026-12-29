@@ -1,6 +1,7 @@
 import ChromaCore
 import CoreGraphics
 import Foundation
+import simd
 import Testing
 @testable import ChromaIO
 
@@ -270,5 +271,269 @@ func configuredStyle() -> LayerStyle {
         #expect(drop.color == RGBA(r: 1, g: 0, b: 0))
         #expect(drop.blendMode == .multiply)
         #expect(drop.opacity == 128.0 / 255)
+    }
+}
+
+/// An overlay needs the declaration only where it blends with the layer on its backdrop.
+@Test func overlaysDeclareHowTheyBlend() throws {
+    var layer = Layer(name: "Overlay", content: .solidColor(.white))
+    layer.style = LayerStyle()
+    layer.style?.colorOverlay = ColorOverlayEffect()
+    try withIOTestDirectory { directory in
+        let url = directory.appendingPathComponent("overlay.chroma")
+        func check(_ expected: [String], _ note: String) throws {
+            try DocumentIO.writeNative(Document(size: IntSize(width: 8, height: 8), layers: [layer]), to: url)
+            let style = try DocumentIO.read(from: url).layers.first?.style
+            #expect(style == layer.style, "\(note)")
+            let declared = try NativeAnnotationsTests.manifest(url)["features"] as? [String] ?? []
+            #expect(declared == expected, "\(note)")
+        }
+        try check([], "Normal")
+        for (mode, fill, effect) in [(BlendMode.multiply, Float(1), BlendMode.normal), (.normal, 0.5, .screen),
+                                     (.normal, 1, .colorBurn), (.normal, 1, .hardMix), (.dissolve, 1, .colorBurn)] {
+            (layer.blendMode, layer.fillOpacity) = (mode, fill)
+            layer.style?.colorOverlay?.blendMode = effect
+            layer.style?.usesCoverageDrawing = true
+            try check(["layer-effect-drawing"], "\(mode), \(effect)")
+            layer.style?.usesCoverageDrawing = nil
+            try check([], "\(mode), \(effect), earlier drawing")
+        }
+    }
+}
+
+/// A PSD fill has no transparency of its own. Fill can't stand in for it where it changes the color.
+@Test func aTranslucentFillWithAnOverlayKeepsItsPictureInPSD() throws {
+    var layer = Layer(name: "Glow", content: .solidColor(RGBA(r: 0.4, g: 0.5, b: 0.6, a: 0.5)))
+    (layer.blendMode, layer.style) = (.linearDodge, LayerStyle())
+    layer.style?.patternOverlay = PatternOverlayEffect(pattern: Pattern(name: "Gray", width: 1, height: 1, rgba8: Data([128, 128, 128, 255])))
+    layer.style?.patternOverlay?.blendMode = .multiply
+    let ground = Layer(name: "Ground", content: .solidColor(RGBA(r: 0.2, g: 0.3, b: 0.1)))
+    let document = Document(size: IntSize(width: 8, height: 8), layers: [ground, layer])
+    try withIOTestDirectory { directory in
+        let url = directory.appendingPathComponent("glow.psd")
+        try DocumentIO.writePSD(document, flattened: PixelBuffer(size: document.size), to: url)
+        let reopened = try DocumentIO.read(from: url)
+        let before = CPUComposite(document).pixel(at: .zero), after = CPUComposite(reopened).pixel(at: .zero)
+        #expect(simd_reduce_max(simd_abs(before - after)) < 1.5 / 255, "\(before), \(after)")
+    }
+}
+
+@Test(arguments: ["psd", "psb"], [PixelFormat.rgba8, .rgba16u, .rgba32f])
+func aTranslucentSolidColorKeepsItsPictureInPSD(_ type: String, _ format: PixelFormat) throws {
+    var pattern = PatternOverlayEffect(pattern: Pattern(name: "Teal", width: 1, height: 1, rgba8: Data([51, 153, 128, 255])))
+    pattern.opacity = 0.7
+    var clip = Layer(name: "Clip", content: .solidColor(RGBA(r: 0.9, g: 0.1, b: 0.4)))
+    (clip.isClippingMask, clip.opacity) = (true, 0.6)
+    let ground = Layer(name: "Ground", content: .solidColor(RGBA(r: 0.2, g: 0.3, b: 0.1)))
+    var background = Layer.pixels("Background", buffer: PixelBuffer(width: 2, height: 2, fill: RGBA(r: 0.7, g: 0.5, b: 0.9)), format: format)
+    background.locks = .position
+    // One document holds a combination per group, so that a file covers many of them.
+    for mode in [BlendMode.normal, .multiply, .linearDodge] {
+        for effect in [nil, BlendMode.normal, .screen] {
+            for knockout in [LayerKnockout.none, .shallow, .deep] {
+                for clipped in [false, true] {
+                    for settings in [(true, false), (false, false), (true, true), (false, true)] {
+                        for fill in [Float(1), 0.4, 0] {
+                            var layer = Layer(name: "Color", content: .solidColor(RGBA(r: 0.4, g: 0.5, b: 0.6, a: 0.5)))
+                            (layer.blendMode, layer.fillOpacity, layer.opacity, layer.knockout) = (mode, fill, 0.8, knockout)
+                            (layer.blendsClippedLayersAsGroup, layer.blendsInteriorEffectsAsGroup) = settings
+                            if let effect {
+                                pattern.blendMode = effect
+                                layer.style = LayerStyle()
+                                layer.style?.patternOverlay = pattern
+                            }
+                            let document = Document(size: IntSize(width: 2, height: 2), pixelFormat: format,
+                                                    layers: [background, ground, layer] + (clipped ? [clip] : []))
+                            #expect(DocumentIO.psdSaveLosses(in: document).isEmpty)
+                            try withIOTestDirectory { directory in
+                                let url = directory.appendingPathComponent("color.\(type)")
+                                try DocumentIO.writePSD(document, flattened: PixelBuffer(size: document.size), to: url)
+                                let before = CPUComposite(document).pixel(at: .zero)
+                                let after = CPUComposite(try DocumentIO.read(from: url)).pixel(at: .zero)
+                                #expect(simd_reduce_max(simd_abs(before - after)) < 2 / 255,
+                                        "\(mode), \(String(describing: effect)), \(knockout), clipped \(clipped), \(settings), Fill \(fill): \(before), \(after)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Without its declaration, a stroke would have another shape, however the layer blends.
+@Test(arguments: [BlendMode.normal, .multiply, .screen])
+func aStrokeNeedsItsDrawingFeature(_ mode: BlendMode) throws {
+    try withIOTestDirectory { directory in
+        let url = directory.appendingPathComponent("stroke.chroma")
+        for (hasStroke, opens) in [(true, false), (false, true)] {
+            var layer = Layer(name: "Stroke", content: .solidColor(.white))
+            (layer.blendMode, layer.style) = (mode, LayerStyle())
+            layer.style?.colorOverlay = ColorOverlayEffect()
+            if hasStroke { layer.style?.stroke = StrokeEffect() }
+            try DocumentIO.writeNative(Document(size: IntSize(width: 8, height: 8), layers: [layer]), to: url)
+            let file = try Data(contentsOf: url)
+            let offset = Int(file.beWord(12, as: UInt64.self)), end = offset + Int(file.beWord(20, as: UInt64.self))
+            var manifest = try #require(JSONSerialization.jsonObject(with: file[offset..<end]) as? [String: Any])
+            var changed = Data(file.prefix(offset))
+            if let features = manifest.removeValue(forKey: "features") as? [String] {
+                #expect(features == ["layer-effect-drawing"])
+                changed.replaceBE(10, with: UInt16(try #require(manifest.removeValue(forKey: "baseVersion") as? Int)))
+            }
+            let json = try JSONSerialization.data(withJSONObject: manifest)
+            changed.replaceBE(20, with: UInt64(json.count))
+            try (changed + json + file.suffix(from: end)).write(to: url)
+            if opens { #expect(try DocumentIO.read(from: url).layers.first?.style?.colorOverlay != nil) }
+            else { #expect { try DocumentIO.read(from: url) } throws: { "\($0)".contains("missing layer-effect-drawing feature") } }
+        }
+    }
+}
+
+@Test func layerEffectDrawingCompatibility() throws {
+    var style = LayerStyle()
+    style.stroke = StrokeEffect()
+    var old = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(style)) as? [String: Any])
+    old.removeValue(forKey: "usesCoverageDrawing")
+    let legacy = try JSONDecoder().decode(LayerStyle.self, from: JSONSerialization.data(withJSONObject: old))
+    #expect(legacy.usesCoverageDrawing == nil)
+    let block = PSDEffects.write(style)
+    var released = ByteReader(block), foreign = ByteReader(block)
+    #expect(try PSDEffects.read(&released, nativeWriter: true, keepsEarlierLook: true) == legacy)
+    #expect(try PSDEffects.read(&foreign) == style)
+    for source in [legacy, style] {
+        var encoded = ByteReader(PSDEffects.write(source))
+        #expect(try PSDEffects.read(&encoded, nativeWriter: true) == source)
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("drawing.chroma")
+            var layer = Layer(name: "Style", content: .solidColor(.white))
+            layer.style = source
+            try DocumentIO.writeNative(Document(size: IntSize(width: 8, height: 8), layers: [layer]), to: url)
+            let features = try NativeAnnotationsTests.manifest(url)["features"] as? [String] ?? []
+            #expect(features == (source == legacy ? [] : ["layer-effect-drawing"]))
+            #expect(try DocumentIO.read(from: url).layers.first?.style == source)
+        }
+    }
+}
+
+/// Cached PSD shapes with a transparent gradient retain their vector outline in `effectShapeMask`,
+/// round-trip through `.chroma` with the `effect-shape-masks` feature, and leave opaque shapes alone.
+@Test func cachedTransparentGradientShapeKeepsEffectOutlineInPSDAndNative() throws {
+    let size = IntSize(width: 24, height: 24)
+    let rect = Subpath(anchors: [CGPoint(x: 4, y: 4), CGPoint(x: 20, y: 4), CGPoint(x: 20, y: 20), CGPoint(x: 4, y: 20)]
+        .map { PathAnchor($0) }, isClosed: true)
+    let vectorMask = try #require(VectorMask(path: VectorPath(name: "Shape", subpaths: [rect])))
+    let vmskBytes = try #require(try PSDPathResources.writeVectorMask(vectorMask, size: size))
+    var style = LayerStyle()
+    style.stroke = StrokeEffect()
+    let lfx2Bytes = PSDEffects.write(style)
+
+    func makeShapePSD(transparent: Bool) throws -> Data {
+        let ramp = Gradient(stops: [
+            .init(location: 0, color: RGBA(r: 1, g: 0, b: 0, a: 1)),
+            .init(location: 1, color: RGBA(r: 1, g: 0, b: 0, a: transparent ? 0 : 1)),
+        ])
+        // Diagonal + dithered + vscg forces the cached-shape fallback just like PSD shape layers.
+        var fill = GradientFill(gradient: ramp, style: .linear, angle: 45, dither: true)
+        fill.gradient.smoothness = 1
+        var vscg = Data("GdFl".utf8)
+        vscg.append(PSDEffects.writeGradientFill(fill))
+
+        var layerRecord = Data()
+        layerRecord.appendBE(Int32(4)); layerRecord.appendBE(Int32(4))
+        layerRecord.appendBE(Int32(20)); layerRecord.appendBE(Int32(20))
+        layerRecord.appendBE(UInt16(4)) // A, R, G, B
+        let channelData = Data([0, 0]) + Data(repeating: 128, count: 16 * 16)
+        for id in [Int16(-1), 0, 1, 2] {
+            layerRecord.appendBE(id)
+            layerRecord.appendBE(UInt32(channelData.count))
+        }
+        layerRecord.append(contentsOf: "8BIMnorm".utf8)
+        layerRecord.append(contentsOf: [255, 0, 0, 0])
+        var extra = Data()
+        extra.appendBE(UInt32(0)) // mask
+        extra.appendBE(UInt32(0)) // blending ranges
+        extra.append(contentsOf: [5] + Array("Shape".utf8) + [0, 0])
+        func addBlock(_ tag: String, _ payload: Data) {
+            extra.append(contentsOf: "8BIM".utf8)
+            extra.append(contentsOf: tag.utf8)
+            let padded = payload.count + (payload.count % 2)
+            extra.appendBE(UInt32(padded))
+            extra.append(payload)
+            if payload.count % 2 != 0 { extra.append(0) }
+        }
+        addBlock("vscg", vscg)
+        addBlock("vmsk", vmskBytes)
+        addBlock("lfx2", lfx2Bytes)
+        layerRecord.appendBE(UInt32(extra.count))
+        layerRecord.append(extra)
+
+        var layerInfo = Data()
+        layerInfo.appendBE(Int16(1))
+        layerInfo.append(layerRecord)
+        for _ in 0..<4 { layerInfo.append(channelData) }
+        if layerInfo.count % 2 != 0 { layerInfo.append(0) }
+
+        var layerMaskSection = Data()
+        layerMaskSection.appendBE(UInt32(layerInfo.count))
+        layerMaskSection.append(layerInfo)
+        layerMaskSection.appendBE(UInt32(0))
+
+        var file = Data()
+        file.append(contentsOf: "8BPS".utf8)
+        file.appendBE(UInt16(1))
+        file.append(Data(count: 6))
+        file.appendBE(UInt16(3))
+        file.appendBE(UInt32(size.height))
+        file.appendBE(UInt32(size.width))
+        file.appendBE(UInt16(8))
+        file.appendBE(UInt16(3))
+        file.appendBE(UInt32(0))
+        file.appendBE(UInt32(0))
+        file.appendBE(UInt32(layerMaskSection.count))
+        file.append(layerMaskSection)
+        file.appendBE(UInt16(0))
+        file.append(Data(repeating: 255, count: size.width * size.height * 3))
+        return file
+    }
+
+    let transparentResult = try PSDReader.readForEditing(makeShapePSD(transparent: true),
+                                                         labProfile: { _ in .sRGB }, labConversion: .init())
+    #expect(!transparentResult.canSaveInPlace)
+    let shaped = try #require(transparentResult.document.layers.first)
+    #expect(shaped.kind == .pixels)
+    #expect(shaped.vectorMask == nil)
+    #expect(shaped.effectShapeMask?.bounds == IntRect(x: 4, y: 4, width: 16, height: 16))
+
+    // Opaque cached shapes must not attach an effectShapeMask.
+    let opaqueResult = try PSDReader.readForEditing(makeShapePSD(transparent: false),
+                                                    labProfile: { _ in .sRGB }, labConversion: .init())
+    let opaqueLayer = try #require(opaqueResult.document.layers.first)
+    #expect(opaqueLayer.kind == .pixels)
+    #expect(opaqueLayer.vectorMask == nil)
+    #expect(opaqueLayer.effectShapeMask == nil)
+
+    // Native .chroma round-trips effectShapeMask with the effect-shape-masks feature and rejects undeclared usage.
+    try withIOTestDirectory { directory in
+        let url = directory.appendingPathComponent("shape-effect.chroma")
+        try DocumentIO.writeNative(transparentResult.document, to: url)
+        let features = try NativeAnnotationsTests.manifest(url)["features"] as? [String] ?? []
+        #expect(features.contains("effect-shape-masks"))
+        let reopened = try DocumentIO.read(from: url)
+        #expect(reopened.layers.first?.effectShapeMask?.bounds == shaped.effectShapeMask?.bounds)
+        #expect(reopened.layers.first?.vectorMask == nil)
+        #expect(DocumentIO.psdSaveLosses(in: reopened) == [.omittedEffectOutlines])
+        #expect(DocumentIO.psdSaveLosses(in: opaqueResult.document).isEmpty)
+
+        let stripped = directory.appendingPathComponent("stripped.chroma")
+        var data = try Data(contentsOf: url)
+        let token = Data("\"effect-shape-masks\"".utf8)
+        let replacement = Data("\"vector-masks\"      ".utf8)
+        if let range = data.range(of: token) {
+            data.replaceSubrange(range, with: replacement)
+            try data.write(to: stripped)
+            #expect(throws: IOError.self) { _ = try DocumentIO.read(from: stripped) }
+        } else {
+            Issue.record("Expected effect-shape-masks in manifest")
+        }
     }
 }

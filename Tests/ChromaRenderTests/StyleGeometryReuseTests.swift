@@ -209,3 +209,36 @@ private func styleMasksFollowContentAndSurviveAppearanceEdits(backend: String, s
     #expect(after.pixel(16, 8) != before.pixel(16, 8))
     #expect(after == (try Compositor().sample(document, in: document.bounds)))
 }
+
+/// A group draws its effects in Float32 as soon as any layer in it has a word mask, also a hidden one.
+@Test(arguments: frameBackends)
+func styleGeometryFollowsThePrecisionOfHiddenLayers(backend: String) throws {
+    let context = try MetalContext(frameBackend: backend)
+    if backend == "metal4" { try #require(context.metal4Frames != nil) }
+    let size = IntSize(width: 48, height: 40)
+    let paint = Layer.pixels("Paint", buffer: PixelBuffer(width: 16, height: 12, fill: RGBA(white: 0.7, a: 0.6)), at: IntPoint(x: 8, y: 8))
+    var hidden = Layer.pixels("Hidden", buffer: PixelBuffer(width: 10, height: 10, fill: .white))
+    hidden.isVisible = false
+    hidden.mask = LayerMask(size: size)
+    var group = Layer.group("Group", children: [paint, hidden])
+    group.style = LayerStyle()
+    group.style?.dropShadow = DropShadowEffect()
+    var document = Document(size: size, layers: [Layer(name: "Backdrop", content: .solidColor(RGBA(white: 0.4))), group])
+    let compositor = Compositor(context: context), viewport = ViewportComposite(), pyramid = LayerPyramid()
+    let target = CanvasTarget(rect: document.bounds, grid: .full)
+
+    for (isWord, format) in [(false, MTLPixelFormat.rg16Float), (true, .rg32Float), (false, .rg16Float)] {
+        document.updateLayer(hidden.id) { isWord ? $0.mask?.promoteTo16Bit() : $0.mask?.narrowTo8Bit() }
+        let image = try readPrivateDrawable(try viewport.render(document, target: target, dirty: nil, compositor: compositor, pyramid: pyramid),
+                                            compositor: compositor)
+        let fresh = Compositor(context: context)
+        #expect(image == (try readPrivateDrawable(try fresh.renderForDisplay(document, dirty: nil, target: target), compositor: fresh)))
+
+        let styles = viewport.styles, node = RenderLayer.plan(document, transform: nil)[1]
+        let core = TiledSurface.tileRect(TileCoord(x: 0, y: 0)).intersection(styles.domain)
+        let padding = try #require(styles.parameters[group.id]).padding
+        let dependencies = styles.dependencies(node, region: core.insetBy(dx: -padding, dy: -padding))
+        let geometry = try #require(styles.lookup(.init(layer: group.id, rect: core), dependencies: dependencies))
+        #expect(geometry.masks?.pixelFormat == format, "word mask \(isWord)")
+    }
+}

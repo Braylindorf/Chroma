@@ -4,6 +4,7 @@ import simd
 
 /// The destination and selection are captured once, before any live edits.
 struct PaintDestination: Sendable {
+    private let originalPath: [Int]
     let id: LayerID
     let bounds: IntRect
     let selection: GrayBuffer?
@@ -57,7 +58,8 @@ struct PaintDestination: Sendable {
         var document = ctx.document
         if let input { document.activeLayerID = input.layer; document.selection = input.selection }
         if let overrideSelection { document.selection = overrideSelection }
-        let layer = document.activeLayer
+        let path = document.activeLayerID.flatMap { document.indexPath(of: $0) }
+        let layer = path.flatMap { document.layer(at: $0) }
         let paintBounds = Self.paintBounds(in: document)
         let isMask = (input?.target ?? ctx.paintTarget) == .mask && layer?.mask != nil
         if let reason = Self.unavailableReason(in: document, layer: layer, isMask: isMask, paintBounds: paintBounds,
@@ -65,7 +67,8 @@ struct PaintDestination: Sendable {
             ctx.showMessage(reason)
             return nil
         }
-        guard let layer else { return nil }
+        guard let layer, let path else { return nil }
+        originalPath = path
         if isMask, let mask = layer.mask {
             original = .mask(mask)
         } else if let raster = layer.raster {
@@ -91,22 +94,36 @@ struct PaintDestination: Sendable {
 
     func revision(of layer: Layer?) -> Revision? { Revision(layer, isMask: isMask) }
 
+    /// The path saves two tree searches on each sample. The layer ID remains authoritative
+    /// if the document has been rearranged since the stroke started.
+    private func visibleLayer(in document: Document) -> Layer? {
+        guard let layer = document.layer(at: originalPath), layer.id == id else {
+            return document.isEffectivelyVisible(id) ? document.layer(id) : nil
+        }
+        guard layer.isVisible else { return nil }
+        // layer(at:) already checked every index in this document snapshot.
+        var siblings = document.layers
+        for index in originalPath.dropLast() {
+            guard siblings[index].isVisible, let children = siblings[index].children else { return nil }
+            siblings = children
+        }
+        return layer
+    }
+
     @MainActor
     func isCurrent(_ ctx: any ToolContext, revision: Revision) -> Bool {
         let document = ctx.document
+        guard let layer = visibleLayer(in: document) else { return false }
         if let boundMask {
-            guard let layer = document.layer(id), layer.mask?.identity == boundMask else { return false }
+            guard layer.mask?.identity == boundMask else { return false }
             return document.bounds == bounds && document.pixelFormat == format && !layer.locks.contains(.pixels)
-                && self.revision(of: layer) == revision && document.isEffectivelyVisible(id)
+                && self.revision(of: layer) == revision
         }
-        guard document.activeLayerID == id,
-              document.bounds == bounds, document.pixelFormat == format,
-              document.selection?.revision == selectionRevision,
-              let layer = document.activeLayer, !layer.locks.contains(.pixels),
-              (ctx.paintTarget == .mask && layer.mask != nil) == isMask,
-              (isMask || layer.locks.contains(.transparency) == preserveTransparency),
-              self.revision(of: layer) == revision else { return false }
-        return document.isEffectivelyVisible(id)
+        return document.activeLayerID == id && document.bounds == bounds && document.pixelFormat == format
+            && document.selection?.revision == selectionRevision && !layer.locks.contains(.pixels)
+            && (ctx.paintTarget == .mask && layer.mask != nil) == isMask
+            && (isMask || layer.locks.contains(.transparency) == preserveTransparency)
+            && self.revision(of: layer) == revision
     }
 
     /// Discard only our uncommitted preview. Other edits can have changed the live

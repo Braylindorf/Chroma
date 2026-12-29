@@ -28,8 +28,10 @@ state belongs to one document. The cache is dropped when the document enters or 
 modes use different tool classes.
 
 Expanding or collapsing a group settles released paint, retouch and fill work before the structure revision
-changes. Remove marks waiting for Return stay staged across that change. A held selection gesture
-still protects a layer from Delete while an earlier release is queued.
+changes. Disclosure carries an open layer or path transform and its previews to the new revision only if
+the box was current. A layer transform also copies the disclosure change to the snapshot it will commit.
+Remove marks waiting for Return stay staged across that change. A held selection gesture still protects
+a layer from Delete while an earlier release is queued.
 Path and slice edits settle Grow and Similar first so each command has its own undo step. Empty Curves
 channels use the same identity points for keyboard editing and rendering until the first edit.
 Moving an imported point respects closer neighbors than the usual minimum spacing allows.
@@ -221,9 +223,14 @@ or target raster’s format.
   remain over moved pixels. Straighten Layer retains the ruler and Redo on refusal. A dense selection
   may grow to 1 GiB, including intermediate crops. Larger existing selections can shrink or turn in place.
   Trim can reduce an oversized import even when the result exceeds the size allowed in the crop dialog.
-  Trim samples the CPU composite inward from each edge without flattening the canvas. It compares
-  Float32 values for exact rasters and word masks and rounds to Float16 for other RGB rasters.
-  Deep groups use a serial scan on a dedicated stack. The crop keeps the native pixels and masks.
+  Without effects or independently clipped layers shaped by masks alone, Trim samples the CPU composite inward from each edge without flattening the canvas.
+  It compares Float32 values for exact rasters and word masks and rounds to Float16 for other RGB rasters.
+  Deep groups use a serial scan on a dedicated stack. For effects or clips that can extend beyond the base, the session passes
+  `Compositor.trimBounds` to `ImageOps.trim`. It reads the rendered composite in bounded regions at
+  sampling precision, expanding occupied tiles and cached shape outlines by the effect reach up through
+  the groups. A mask with coverage outside its bounds calls for a full scan. When only
+  masks shape an effect or an independent clip, even an empty tile can have coverage. The crop
+  keeps off-canvas pixels and masks in this case because they can still cast a visible shadow.
 - Artboard creation, adoption and movement keep exact raster tiles and move masks by their origin.
   Slice and Slice Select edit only the slice rectangles. Both paths retain every stored pixel and
   mask word through undo and redo.
@@ -279,6 +286,10 @@ a mask as a selection rounds its effective coverage to bytes. Selection weights 
 painting are multiples of 1/255. CMYK masks use the same brush engine as RGB masks,
 including blend mode, flow, pressure, tilt, smoothing and airbrush. The mask Eraser lays
 down the background swatch.
+
+Applying a layer mask or changing its Density or Feather requires unlocked pixels and
+transparency at every depth (`LayerLocks.preventsCoverageChange`). A position lock alone
+allows these edits.
 
 Density and Feather apply to coverage during compositing, selection loading and mask
 application. Apply Layer Mask prepares adjusted coverage once per operation tile and
@@ -375,7 +386,7 @@ A tool can hold three kinds of unfinished work:
 | Pending geometry, parameters or a snapshot | Free Transform, the Crop frame, a polygonal lasso, a lifted selection, inline text editing | `commitPending` / `cancelPending` |
 | Work still running on a worker after mouse-up | A large brush stroke, shape or edited shape outline (`supportsDeferredBrushCommit`), a rectangular or elliptical marquee, a closed freehand or polygonal lasso | `resolvePendingPaint` |
 | An applied Free Transform whose pixels are being made | Free Transform after Return | `resolvePendingPaint` or `resolvePendingBeforeCommand` finishes it, unless the command deletes one of its layers. Escape cancels it. |
-| Released selection or perspective crop being applied | Selection Brush, single-pixel marquees, closed Magnetic Lasso, Perspective Crop after Return | `resolvePendingBeforeCommand` finishes it before a command. History cancels pending work. |
+| Released selection or crop being applied | Selection Brush, single-pixel marquees, closed Magnetic Lasso, Crop and Perspective Crop after Return | `resolvePendingBeforeCommand` finishes it before a command. History cancels pending work. |
 | Foreground analysis still running after mouse-up or menu invocation | Object Selection, Select Subject | `resolvePendingBeforeCommand` cancels without waiting |
 
 A tool reports unfinished work through `hasPendingState`, including a released stroke awaiting commit.
@@ -415,8 +426,8 @@ Rules that follow:
   `ctx.structureRevision` with the snapshot and treat a different value as stale.
 - `Tool.overlay` can run inside a SwiftUI update, so it must not change observed state. A tool says
   that its pending state is stale with `Tool.hasStaleState`, and the canvas then leaves out its box, preview, guides and
-  labels and shows the vector mask outline that a move hides. Move drops a stale box after the update, which refreshes
-  `isFreeTransforming`.
+  labels and shows the vector mask outline that a move hides. Move and the path tools drop a stale box after the update,
+  which refreshes `isFreeTransforming`.
 - A new command goes through `perform` or one of the no-history helpers. A session operation that must
   commit by hand (as several in `Panels/EditorSession+*.swift` do) calls `endPendingToolEdits()` first.
 - Finish pending edits before reading the selection for a command. Reselect reads the remembered
@@ -424,9 +435,11 @@ Rules that follow:
   remembered masks with incompatible dimensions. Modify Selection settles pending edits before
   computing the new mask. In CMYK, Delete, Fill and adjustments finish pending selections before
   choosing the affected pixels. A marquee or freehand lasso can commit its shape before mouse-up.
-  If the unfinished gesture leaves no selection, Delete leaves the layer in place.
+  Pressed while a selection is being made or selected pixels are being dragged (`SelectionTools.isWorkingOnSelection`),
+  Delete is about pixels in every color mode and leaves the layer in place even if finishing leaves no selection.
   Delete finishes a selection that another tool is still making before it chooses between pixels and layers. With no
-  selection, a transform or move that Move holds is dropped with its layer, as in the Layers panel.
+  selection, a transform or move that Move holds is dropped with its layer, as in the Layers panel. With a selection that
+  the layer can't lose pixels to, Delete says why and leaves what Move holds open.
   Both Layers panel actions pass `.revealSelectionOrAll` to `addMask`, which reveals
   the whole layer if no selection remains. Reveal Selection and Hide Selection require
   a selection after pending edits finish. Free Transform calls `SelectionTools.finishMatches` before
@@ -435,11 +448,32 @@ Rules that follow:
   `resolvePendingBeforeCommand`. Both RGB and native inks use this boundary to preserve input order.
 
 Merge Down, Merge Visible, Flatten Image and Apply Layer Mask settle pending tool edits and set one
-history entry per command. Merge Down uses the same clipping rules in each color mode. It
+history entry per successful command. Merge and Flatten use throwing compositors at every depth.
+A failed render leaves the layers, history and Redo intact.
+
+Flatten Image refuses a lone, unmodified Background only when its pixels cover the canvas opaquely.
+`EditorSession` remembers the opaque result of a white or paper matte by raster revision, offset and
+canvas size. For an unknown raster the menu checks up to 4,096 pixels of native alpha. On larger
+canvases it skips the opacity check so menu validation never scans a large image. The path that
+holds both the full composite and the white matte checks that the two buffers fit in physical
+memory before rendering. Banded rendering does not need those buffers.
+
+Merge Visible counts and merges visible top-level layers. A hidden clipping base keeps its whole
+run out of the merge, even if the clipped layers have their eyes on. If merging a visible group
+would discard such a run inside it, the command asks for the base to be shown first.
+
+Merge Down uses the same clipping rules in each color mode. It
 composites two Normal, non-adjustment clips over transparency and keeps the result clipped to
 their shared base. If either clip is an adjustment or uses another blend mode, Merge Down bakes
-the visible clipping run with its base. When it crosses between clipping runs, it bakes the
+the visible clipping run with its base. It does the same when the base
+[separates its clipped layers](rendering.md#blending-groups). With such a base in the merge, it refuses if anything
+but empty and hidden layers lies below. When it crosses between clipping runs, it bakes the
 visible layers of both runs against their original bases. Hidden siblings stay in the stack.
+When grouped clips merge into a pixel base with effects or a blend mode, only their colors are
+baked. The base keeps its mode, Fill, opacity, masks and effects to blend with the layers below.
+When the effects themselves must be baked, Merge Down refuses if an effect can blend with layers
+outside the merge. Effects drawn from a cached shape outline can supply a backdrop even when the
+layer has no painted tiles. Merge Visible can include the backdrop in the same composite.
 Native CMYK edits the plates directly in either depth. See the
 [native CMYK command rules](pixels-and-color.md#adding-a-native-ink-operation).
 
@@ -459,6 +493,11 @@ document through `AppModel.adopt`.
 
 Paste and file placement share the worker through `runImageTransfer`. A drop publishes all its layers in
 one step. `cancelPendingToolEditsForHistory` cancels pending transfers and consumes Undo while a transfer is pending.
+
+`EditorSession.runningEdit` names the edit on a worker, including the CMYK clipboard commands and a plain mode change,
+and holds the task that ends once its result is published or refused. Set it for any new work of this kind: Close and
+Quit [wait for it](files.md#save-ordering-identity-and-quit). `stopRunningEdit` lets go of it at once, and the task then
+drops whatever the worker returns. Closing a session does the same, so nothing is published into a closed document.
 
 ## Annotations
 
@@ -512,8 +551,19 @@ is inside the active artboard. Selecting is not a history step. With Expand Laye
 groups holding the target, before the gesture records its revision, so the click can still drag.
 
 The canvas hover outline ([Interface](ui.md#layer-bounds-on-hover)) calls the same `autoSelectTarget`, so it
-always shows what a click would select. Native CMYK targets use plate alpha, including paper at full coverage.
+always shows what a click would select. With [Transparency Shapes Layer](rendering.md#blending-groups) off,
+a clip blended independently can be picked anywhere its base's masks reveal it, including beyond the base's paint.
+Native CMYK targets use plate alpha, including paper at full coverage.
 Hidden ink under zero alpha does not count as a hit or extend snap bounds.
+
+The selected rows decide what a drag or a nudge moves, whichever of them is active. A pixel selection is lifted
+only from a single pixel layer. Any other row, and several rows together, move as whole layers and the selection stays
+where it is, as in the Free Transform box. `TransformLayers` checks them by the same rules (`TransformTarget.move`):
+a hidden row, or a pixel or position lock on a layer that would move, refuses the whole move. Layers with no place on
+the canvas, such as an adjustment without a linked mask, don't count. Two things differ. A board moves as a unit,
+whatever locks the layers in it have. Without a pixel selection, position-locked layers stay behind, hidden or not,
+while the others move, and pixel locks don't count. Hidden layers go along with their group, but nothing moves unless
+something on show does.
 
 Move drags and arrow-key nudges finish pending color matches before reading the selection.
 They share integral placement across modes. An integer translation copies only
@@ -563,7 +613,7 @@ one worker's rules onto another kind of work.
 | Path perspective preview | `Path/PathTransform.swift` | The same queue, fitting the outline that the overlay draws. |
 | Selection masks | `Selection/SelectionWork.swift` | A serial worker builds large selection masks. Magic Wand, Grow, Similar and Quick Selection read their colors and match them there on canvases over 512 × 512 pixels, and inside the event on smaller ones. A command, a tool switch or a press with another tool finishes waiting work first. Quick Selection queues strokes in order. Each takes its colors at the press, starts from the preceding selection and commits a step if it changes the selection. Escape drops only the newest Magic Wand click or Quick Selection stroke, so earlier edits finish even when the worker is busy. History commands cancel a stroke under the pointer and finish earlier strokes. Undo drops a single waiting match. With several released strokes or Magic Wand clicks waiting, Undo finishes them and takes back the last step. Redo and history jumps finish released work first. Results publish only while the live document, active layer and base selection still match. |
 | Edge tracing | `Selection/MagneticTrace.swift` | The Magnetic Lasso and Freeform Pen share `MagneticTraceGesture`. Its worker takes the newest waiting pointer sample and caches a bounded composite gradient window. The gesture discards traces from an obsolete anchor or document state. |
-| Perspective Crop | `Selection/PerspectiveCropTool.swift` | Large crops resample an immutable document on a worker. The tool validates the document checkpoint before publishing the whole crop as one step. |
+| Crop and Perspective Crop | `Selection/CropJob.swift` | One serial queue processes large crops on immutable document snapshots. Each tool validates the document checkpoint before publishing the whole crop as one step. |
 | Free Transform | `Selection/TransformContent.swift` | `TransformJob` makes the pixels of a transform applied with Return on the serial transform queue, one layer at a time. The tool publishes the result as one step if the document is still the one it began from. |
 | Foreground analysis | `Selection/ObjectSelectionTool.swift`, `ForegroundMask.swift` | Object Selection and Select ▸ Subject share a cancellable Vision worker and status-bar progress. The analysis image is bounded to 1024 px on the longest side. The returned mask maps back to the drawn rectangle or lasso, or the full canvas for Subject. |
 
@@ -571,6 +621,16 @@ In automatic mode, `BrushTool.shouldUseWorker` sends deferred ink to the worker 
 commit support, it also sends mask strokes, Spot Healing and destinations of at least a megapixel. Otherwise
 an RGBA16F mask stays synchronous. The remaining diameter checks use ≥ 200 px for masks or selections,
 ≥ 120 px for Smudge, Blur, Sharpen, Spot Healing or Clone Stamp and > 200 px for ordinary tips.
+
+The freehand curve waits for the next distinct point to shape its last segment. After 18 ms
+without a new point, the ordinary RGB Brush can show that segment as if released. One task
+tracks the pause per burst. A copy of the path, touched coverage and raster goes through the
+same brush and layer stack, on the stroke's usual queue. This draft exists only for canvas
+invalidation. The next paint update also redraws the previous draft region, and cancelling or
+finishing clears any remaining draft. History, sampling and the next real dab see only the
+ordered stroke. Airbrush, masks, constrained lines, tips over 256 px and segments exceeding
+the distance, spacing or pixel work limits skip the draft. Each published paint batch carries
+the timestamp of its latest productive input, and the draft carries the held drag's timestamp.
 
 RGB, mask and native-ink strokes share `BrushRasterWorker`. The RGB brush reserves parallel tile edits for
 the finish drain to protect frame delivery. A synchronous drain of a bounded exact stroke accumulates
@@ -647,7 +707,9 @@ the error on the main actor, including when a worker prepared the edit.
 | Magic Eraser | `MagicEraser.erase` matches the clicked color in the active layer or merged image. It removes alpha or darkens the mask by opacity and selection coverage. Contiguous uses `ConnectedPaintRegion`, shared with Paint Bucket. |
 
 Both eraser variants require unlocked transparency to erase pixels. Bounds, visibility, pixel locks, selections
-and mask revisions use `PaintDestination` for these paint tools.
+and mask revisions use `PaintDestination` for these paint tools. During a stroke the tool checks
+the layer at its original index path, including the visibility of each parent. If the path no longer
+leads to the original layer ID, the tool looks up the layer by ID in the current document.
 
 ### 32-bit RGB paint and sampling
 
@@ -739,7 +801,9 @@ undoable turn about the set's current bounds. `LayerTurn` anchors mixed-parity b
 `PixelPermutation` reindexes native RGBA and CMYK samples, selected coverage and linked masks. It turns the tile grid
 along with the pixels, so each tile of a whole layer comes from one other tile. Every core copies tiles, or bands of a
 mask: whole rows where rows stay rows, and small blocks that stay in the cache for a quarter turn. Tiles that share
-their pixels are copied once and still share them. Flip Horizontal and Flip Vertical move stored pixels the same way,
+their pixels are copied once and still share them. A turn of a hard selection goes in blocks too: those that are fully
+selected are copied whole, and only blocks at the selection's edge, or where translucent pixels land on others, are
+worked out pixel by pixel. Flip Horizontal and Flip Vertical move stored pixels the same way,
 color under zero alpha included, as a size of −100% in a box does. Only pixels that the flip has to convert to the
 document's format are sampled. Hard marquee selections lift their selected samples and advance the selection, leaving
 the linked mask in place. The floating samples composite over uncovered pixels in RGBA8, RGBA16F and RGBA32F. Hard
@@ -818,6 +882,9 @@ affect Copy Merged, while the active-layer commands use the raw plates and the p
 Position locks permit these edits because the source raster does not move. The native clipboard does
 not target layer masks. See [Paste, Place and clipboard precision](files.md#paste-place-and-clipboard-precision).
 
+At zero opacity, Fill and Stroke record no paint or history step. This keeps the saved state and Redo
+intact. Solid Fill, including native CMYK Fill, and Stroke settle pending tool edits first.
+
 With a layer mask selected, Fill, Fill with Pattern and Stroke convert paint colors to coverage using
 the brush's luma calculation. The edits respect pixel locks, visibility, selection or stroke coverage,
 opacity and blend mode. The Preserve Transparency control applies to pixels. Clear and the canvas Delete
@@ -858,6 +925,12 @@ for smaller grids. Reconstruction samples native donor texels and `ContentAwareB
 The worker writes changed tiles in their storage format.
 
 ## Selection tools
+
+Sparse documents can exceed the space available for a canvas-sized mask, including after a rotation.
+Before sampling pixels or scheduling work, commands and tools check `ImageOps.newMaskReason` for
+each new selection or full-canvas layer mask, including the masks on adjustment and fill layers.
+The limit is 1 GiB per mask. A selection uses one byte per pixel and a word mask uses two.
+Refusing the operation leaves the document and its history intact.
 
 Rectangular and Elliptical Marquee, Lasso and Polygonal Lasso use `SelectionEditQueue` for released shapes.
 They build, combine and compare masks on the selection worker when the canvas exceeds 512 × 512 pixels or
@@ -971,8 +1044,13 @@ enabled masks. Select Pixels loads the layer’s own alpha, independent of its m
 whole-layer edits. Canvas-coordinate edits
 such as Image Size and Crop remap both linked and unlinked masks, just as for pixel masks.
 Affine transforms update placement. Perspective transforms retain the original Bézier controls
-and their projective mapping. A group’s vector mask can transfer to its sole child on ungrouping
-when that child has no vector mask. Other masked groups require the group to retain its clip.
+and their projective mapping.
+
+Ungroup Layers can move a group’s vector mask to its sole child if the child has no vector mask.
+For a pixel mask, `Availability.ungroup(for:)` requires a child without either mask and checks that
+the gradient frame and group appearance stay the same. For example, a shadow could change shape if
+the mask moved from the finished group to the layer casting it. In that case the group stays intact.
+Eligible masks move together in document coordinates, with their stored samples and adjustments.
 
 `EditorSession+Paths.swift` owns path commands and resolves pending edits before reading the document.
 Path contours without an operation continue the preceding component. The first contour sets the component's
@@ -1060,7 +1138,8 @@ placement, and keeps its ID, name, link and enabled state. A drag submits each o
 builds the mask (combining contours can take longer than a pointer event) and puts it in the live document. Release
 writes one history step and cancelling puts the original mask back. Pixel and transparency locks refuse, as for
 every vector mask command. Hidden layers and masks that are off can be edited. Merge bounds a mask that starts
-filled by the canvas. A mask with no contour left reveals everything.
+filled by the canvas. Adding the first contour clears an empty mask's explicit fill so the
+new contour determines its coverage. Removing the last contour resets the mask to reveal everything.
 
 ### Transforming a path
 
@@ -1103,8 +1182,17 @@ Width and height specify output pixels. Together they set the frame ratio. A sin
 the other from the frame, and zero resolution keeps the document’s value. Clear resets the output
 fields. Return applies one history step when the output changes. Raster pixels, masks and the selection
 use the combined inverse transform for a sized rotation, while guides, slices, samplers, artboards,
-paths and editable layers follow the geometry of rotation, crop and Image Size. Turning off Delete
+paths and editable layers follow the geometry of rotation, crop and Image Size. Pixel mask feather
+radii scale with the image and canvas-edge feathering follows the output bounds. Turning off Delete
 Cropped Pixels keeps off-canvas raster pixels and masks. Rotation and sizing require resampling support.
+
+Return finishes pending selection matches and checks dimensions before submitting a large crop to
+the worker. Save, group disclosure changes and tool switches finish a submitted crop first.
+Escape and history changes cancel
+one still on the worker. A submitted crop moves the current viewport center and publishes one history
+step only if the document still matches its snapshot. An ordinary layer command leaves an unsubmitted
+frame in place. Clipping rasters in their native format keeps their tile grid and shares whole retained
+tiles. Only the portions of edge tiles outside the new canvas are cleared.
 
 Native CMYK Crop translates the sparse ink rasters, then clips only boundary tiles when Delete
 Cropped Pixels is on. Whole kept tiles share their allocations, including ink at zero coverage. Canvas
@@ -1211,25 +1299,26 @@ Last Filter applies the remembered parameters to the target selected when invoke
 | --- | --- |
 | `Tests/ChromaIntegrationTests/ToolTortureTests.swift` | Every tool on every kind of layer, with commands interleaved mid-gesture and while pending: unsettled state, extra history steps, a command undone by a tool finishing |
 | `Tests/ChromaIntegrationTests/ToolInvariantSweepTests.swift` | The same invariants from an independent harness, across tools × targets × gestures × interleavings |
-| `Tests/ChromaIntegrationTests/PendingToolStateWorkflowTests.swift` | Stale Move and Free Transform snapshots, and a Crop frame surviving layer commands but resetting on canvas resize |
-| `Tests/ChromaIntegrationTests/FreeTransformApplyTests.swift` | Return giving back control before a large layer is resampled, and which transforms are made inside the event; the preview, commands, Undo, gestures, deletion and Escape before the result lands; refused and stale results; the same bytes as an apply inside the event at each depth |
-| `Tests/ChromaToolsTests/TransformNumbersTests.swift`, `Tests/ChromaIntegrationTests/TransformNumbersWorkflowTests.swift`, `TransformReadoutTests.swift` | Free Transform's numbers against corners worked out separately, for every kind of layer; each reference point by hand and by number; exact turns and flips; refused and unfinished numbers; the pace of the fields during a drag |
-| `Tests/ChromaCoreTests/WarpSurfaceTests.swift`, `Tests/ChromaToolsTests/WarpTests.swift`, `Tests/ChromaIntegrationTests/WarpWorkflowTests.swift` | The patch against one evaluated separately, its net, folds and outlines; each preset's shape and its identity at zero; samples at each depth, across tiles and in split blocks; canvas previews against their commits with masks, groups, selections and folds; dragging, snapping, modes, numbers, Again, interruptions, reasons and the options bar |
-| `Tests/ChromaIntegrationTests/PathTransformTests.swift` | Free Transform, turns, flips and Again on paths, shapes and vector masks against points mapped separately: whole paths, contours and anchors, numbers, snapping, locks, native CMYK, combined contours, commands while the box is open |
-| `Tests/ChromaIntegrationTests/PendingShapeOutlineTests.swift` | A released outline of a large curved shape is left to the worker and a small one drawn inside the event; shapes far larger or smaller than their outline suggests; pixels, geometry, history, the saved file and each following command against a release that had finished; stale and oversized results |
-| `Tests/ChromaIntegrationTests/SelectionToolInterleavingTests.swift`, `TypeEditingInterleavingTests.swift` | Selection, crop, navigation and type tools with commands during a gesture |
-| `Tests/ChromaIntegrationTests/CMYKInputOrderingTests.swift`, `CMYKCommandBoundaryTests.swift`, `SemanticCanvasInputTests.swift` | Order of native-ink strokes, sampling and commands; gestures acting on what was captured at pointer-down |
-| `Tests/ChromaIntegrationTests/CMYKBrushParityTests.swift` | Mask parity with RGB, constrained and connected strokes, locked Eraser, queue ordering and target-specific options in both ink depths |
-| `Tests/ChromaIntegrationTests/PathSelectionContourTests.swift`, `ContourCommandTests.swift`, `Tests/ChromaCoreTests/ContourEditingTests.swift` | Path Selection's operations and Merge from the options bar on paths and shapes: coverage, component splits, refusals, Undo, files, commands during a drag |
-| `Tests/ChromaIntegrationTests/PathWorkflowTests.swift` | Path gestures, command interleaving, file-independent geometry, mode and depth support, winding, Fill Path and Stroke Path |
-| `Tests/ChromaToolsTests/SelectionEdgeStrokesTests.swift`, `Tests/ChromaIntegrationTests/SelectAndMaskBrushTests.swift` | Painted and erased parts of the detection band, agreement between scales and between the zoomed preview and the output, every output and mode, the dialog's brush, keys and undo with real events |
-| `Tests/ChromaToolsTests/SelectionRefineTests.swift`, `Tests/ChromaIntegrationTests/SelectAndMaskWorkflowTests.swift` | Select and Mask's refinement curve and order, each output as one undoable step, and the Free Transform checkbox state |
+| `Tests/ChromaGeometryTests/PendingToolStateWorkflowTests.swift` | Stale Move and Free Transform snapshots, and a Crop frame surviving layer commands but resetting on canvas resize |
+| `Tests/ChromaGeometryTests/FreeTransformApplyTests.swift` | Return giving back control before a large layer is resampled, and which transforms are made inside the event; the preview, commands, Undo, gestures, deletion and Escape before the result lands; refused and stale results; the same bytes as an apply inside the event at each depth |
+| `Tests/ChromaToolsTests/TransformNumbersTests.swift`, `Tests/ChromaGeometryTests/TransformNumbersWorkflowTests.swift`, `TransformReadoutTests.swift` | Free Transform's numbers against corners worked out separately, for every kind of layer; each reference point by hand and by number; exact turns and flips; refused and unfinished numbers; the pace of the fields during a drag |
+| `Tests/ChromaCoreTests/WarpSurfaceTests.swift`, `Tests/ChromaToolsTests/WarpTests.swift`, `Tests/ChromaGeometryTests/WarpWorkflowTests.swift` | The patch against one evaluated separately, its net, folds and outlines; each preset's shape and its identity at zero; samples at each depth, across tiles and in split blocks; canvas previews against their commits with masks, groups, selections and folds; dragging, snapping, modes, numbers, Again, interruptions, reasons and the options bar |
+| `Tests/ChromaGeometryTests/PathTransformTests.swift` | Free Transform, turns, flips and Again on paths, shapes and vector masks against points mapped separately: whole paths, contours and anchors, numbers, snapping, locks, native CMYK, combined contours, commands while the box is open |
+| `Tests/ChromaGeometryTests/PendingShapeOutlineTests.swift` | A released outline of a large curved shape is left to the worker and a small one drawn inside the event; shapes far larger or smaller than their outline suggests; pixels, geometry, history, the saved file and each following command against a release that had finished; stale and oversized results |
+| `Tests/ChromaPaintingTests/SelectionToolInterleavingTests.swift`, `Tests/ChromaGeometryTests/TypeEditingInterleavingTests.swift` | Selection, crop, navigation and type tools with commands during a gesture |
+| `Tests/ChromaDocumentTests/CMYKInputOrderingTests.swift`, `CMYKCommandBoundaryTests.swift`, `Tests/ChromaPaintingTests/SemanticCanvasInputTests.swift` | Order of native-ink strokes, sampling and commands; gestures acting on what was captured at pointer-down |
+| `Tests/ChromaDocumentTests/CMYKBrushParityTests.swift` | Mask parity with RGB, constrained and connected strokes, locked Eraser, queue ordering and target-specific options in both ink depths |
+| `Tests/ChromaGeometryTests/PathSelectionContourTests.swift`, `ContourCommandTests.swift`, `Tests/ChromaCoreTests/ContourEditingTests.swift` | Path Selection's operations and Merge from the options bar on paths and shapes: coverage, component splits, refusals, Undo, files, commands during a drag |
+| `Tests/ChromaGeometryTests/PathWorkflowTests.swift` | Path gestures, command interleaving, file-independent geometry, mode and depth support, winding, Fill Path and Stroke Path |
+| `Tests/ChromaToolsTests/SelectionEdgeStrokesTests.swift`, `Tests/ChromaPaintingTests/SelectAndMaskBrushTests.swift` | Painted and erased parts of the detection band, agreement between scales and between the zoomed preview and the output, every output and mode, the dialog's brush, keys and undo with real events |
+| `Tests/ChromaToolsTests/SelectionRefineTests.swift`, `Tests/ChromaPaintingTests/SelectAndMaskWorkflowTests.swift` | Select and Mask's refinement curve and order, each output as one undoable step, and the Free Transform checkbox state |
 | `Tests/ChromaToolsTests/ColorRangeTests.swift` | Color Range's coverage against a plain reference in 8, 16 and 32 bits: one color, several, removed, inverted; the limit on samples; the sampled average |
-| `Tests/ChromaIntegrationTests/MoveTargetingTests.swift` | Layer and Group targets (nested groups, artboards, hidden, locked and empty layers), Expand Layer Group on Click, the hover outline matching the click |
-| `Tests/ChromaIntegrationTests/ArtboardWorkflowTests.swift` | Board creation, motion, resizing, mode gates, interrupted edits, history and batch export |
-| `Tests/ChromaIntegrationTests/AnnotationToolTests.swift` | Color Sampler, Ruler, Slice and Slice Select steps, commands mid-drag, every mode, geometry carrying samplers and slices, sampler readings, Straighten Layer, Export Slices |
-| `Tests/ChromaCoreTests/HistorySnapshotTests.swift`, `Tests/ChromaIntegrationTests/HistorySnapshotWorkflowTests.swift` | Snapshots and new documents from a state in every mode: unfinished edits, undo around a restore, pixels copied or kept, edits reaching the other document |
-| `Tests/ChromaIntegrationTests/DocumentSaveOrderingTests.swift` | Destination ordering across sessions and quit-time review after a save or Undo |
-| `Tests/ChromaToolsTests/BrushTiltTests.swift`, `Tests/ChromaIntegrationTests/BrushTiltWorkflowTests.swift` | Strokes changing with the tilt switches off, the tip a tilt gives in every storage, preview against result, Undo and Redo |
+| `Tests/ChromaGeometryTests/MoveTargetingTests.swift` | Layer and Group targets (nested groups, artboards, hidden, locked and empty layers), Expand Layer Group on Click, the hover outline matching the click |
+| `Tests/ChromaGeometryTests/MoveSelectedLayersTests.swift` | What a nudge or a drag moves with one or several rows selected, in every mode and depth: hidden and locked rows, groups, boards, one row's lifted pixels, the selection, Undo, and the same layers as the Free Transform box |
+| `Tests/ChromaGeometryTests/ArtboardWorkflowTests.swift` | Board creation, motion, resizing, mode gates, interrupted edits, history and batch export |
+| `Tests/ChromaGeometryTests/AnnotationToolTests.swift` | Color Sampler, Ruler, Slice and Slice Select steps, commands mid-drag, every mode, geometry carrying samplers and slices, sampler readings, Straighten Layer, Export Slices |
+| `Tests/ChromaCoreTests/HistorySnapshotTests.swift`, `Tests/ChromaPaintingTests/HistorySnapshotWorkflowTests.swift` | Snapshots and new documents from a state in every mode: unfinished edits, undo around a restore, pixels copied or kept, edits reaching the other document |
+| `Tests/ChromaDocumentTests/DocumentSaveOrderingTests.swift` | Destination ordering across sessions and quit-time review after a save or Undo |
+| `Tests/ChromaToolsTests/BrushTiltTests.swift`, `Tests/ChromaPaintingTests/BrushTiltWorkflowTests.swift` | Strokes changing with the tilt switches off, the tip a tilt gives in every storage, preview against result, Undo and Redo |
 | `Tests/ChromaToolsTests/BrushWorkerTests.swift`, `PaintInterleavingTests.swift` | Lost or reordered brush samples, worker cancellation |
 | `Tests/ChromaIntegrationTests/ToolTortureTiming.swift` (opt-in) | Main-thread cost per input event for every tool |

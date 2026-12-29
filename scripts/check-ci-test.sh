@@ -2,9 +2,15 @@
 # Exercise the real queue, terminal and watchdog without building the app or running Swift.
 set -eu
 cd "${0:A:h:h}"
+package="$PWD/Package.swift"
 unset CHROMA_TEST_JOBS CHROMA_TEST_SILENCE GITHUB_STEP_SUMMARY
 work=$(mktemp -d "${TMPDIR:-/tmp}/chroma-ci-check.XXXXXX")
 trap 'rm -rf "$work"' EXIT
+# A test in the shared helpers would run again in every target that links them.
+if grep -rnE '@(Test|Suite)' Tests/ChromaTestSupport; then
+  echo "Move these tests out of ChromaTestSupport." >&2
+  exit 1
+fi
 mkdir -p "$work/scripts" "$work/bin"
 cp scripts/ci-test.sh scripts/ci-cache-mtimes.py scripts/compile-shaders.sh "$work/scripts/"
 cd "$work"
@@ -45,20 +51,25 @@ check() {
 }
 
 check 2 invalid unknown
-check 2 duplicate integration-S integration-S
+check 2 duplicate interface-A-D interface-A-D
 CHROMA_TEST_JOBS=0 check 2 invalid unit-core
 check 0 success
-[[ $(sort -u calls | wc -l) -eq 18 ]]
-check 0 free integration-S
+[[ $(sort -u calls | wc -l) -eq $(sed -n '/^ORDER=(/,/^)/p' scripts/ci-test.sh | grep -c '^  ') ]]
+# Keep timing-sensitive suites from competing for the same process's workers and main actor.
+for filter in 'ChromaDocumentTests\.' 'ChromaRenderTests\.' 'ChromaInterfaceTests\.[E-N]'; do
+  grep -F "$filter" calls | grep -q -- '--no-parallel'
+done
+[[ $(grep -c -- '--no-parallel' calls) -eq 3 ]]
+check 0 free interface-A-D
 check 1 early unit-core
 grep -q '0 of 1 test targets finished' log
-check 1 empty integration-S
-CHROMA_TEST_JOBS=1 check 1 failed integration-S app
+check 1 empty interface-A-D
+CHROMA_TEST_JOBS=1 check 1 failed interface-A-D app
 # A process that printed a passing summary still failed. The next part must run anyway.
 grep -q '^app$' calls
-CHROMA_TEST_SILENCE=1 check 1 stuck integration-S
+CHROMA_TEST_SILENCE=1 check 1 stuck interface-A-D
 grep -q '^  waiting()' log
-grep -q '^::error::Stuck: integration-S' log
+grep -q '^::error::Stuck: interface-A-D' log
 
 # Verify mtime save/restore preserves unchanged timestamps and keeps edited or new files fresh.
 mkdir -p Sources/Demo
@@ -134,26 +145,29 @@ printf 'struct Ignored { let x = 1 }\nextension ShaderSources {\n    static let 
 scripts/compile-shaders.sh "$work/shaders" | grep -q 'Compiled shaders'
 [[ $(wc -l < "$work/shader-calls") -eq 4 ]]
 [[ $(wc -l < "$work/swiftc-calls") -eq 2 ]]
-# Verify every possible 1- or 2-character ASCII suite prefix matches exactly one integration shard filter.
-python3 - <<'PY'
-import re, string
+# Every test target has a part, every part is in the queue, and each target's parts cover every possible suite name once.
+python3 - "$package" <<'PY'
+import re, string, sys
 
 script = open("scripts/ci-test.sh").read()
-block = re.search(r'typeset -A FILTER=\(\n(.*?)\n\)', script, re.S)
-assert block, "FILTER map missing"
-patterns = []
-for line in block.group(1).splitlines():
-    line = line.strip()
-    if not line: continue
-    name, pat = line.split(None, 1)
-    pat = pat.strip("'")
-    patterns.append((name, re.compile(rf"^{pat}")))
+def block(name):
+    found = re.search(rf"^(?:typeset -A )?{name}=\(\n(.*?)\n\)", script, re.S | re.M)
+    assert found, f"{name} missing"
+    return [line.split(None, 1) for line in found[1].splitlines()]
+
+order = [line[0] for line in block("ORDER")]
+target = dict(block("TARGET"))
+letters = {name: pattern.strip("'") for name, pattern in block("FILTER")}
+built = set(re.findall(r'\.testTarget\(\s*name: "(\w+)"', open(sys.argv[1]).read()))
+assert set(target.values()) == built, f"Test targets without a part, or the reverse: {set(target.values()) ^ built}"
+assert sorted(order) == sorted(["app", *target]), f"Parts missing from ORDER, or the reverse: {set(order) ^ {'app', *target}}"
+assert letters.keys() <= target.keys(), f"Filters without a part: {letters.keys() - target.keys()}"
 
 chars = string.ascii_letters + string.digits + "_"
-for c1 in chars:
-    for suffix in ("", *chars):
-        sample = c1 + suffix
-        matches = [name for name, rx in patterns if rx.search(sample)]
-        assert len(matches) == 1, f"Suite prefix {sample!r} matched {matches}"
+for name in built:
+    parts = {part: re.compile(letters.get(part, "")) for part in target if target[part] == name}
+    for sample in (first + second for first in chars for second in ("", *chars)):
+        matches = [part for part, pattern in parts.items() if pattern.match(sample)]
+        assert len(matches) == 1, f"Suite prefix {sample!r} of {name} matched {matches}"
 PY
 echo "CI runner checks passed."

@@ -1,5 +1,6 @@
 import ChromaCore
 import ChromaRender
+@testable import ChromaTestSupport
 import ChromaTools
 @testable import ChromaUI
 import CoreGraphics
@@ -97,8 +98,11 @@ import Testing
         }
         let finish = Bench.time {
             run.canvas.syncTextEditor()
-            run.finish()
+            if tool.id == .crop { run.canvas.key(.return) }
+            else { run.finish() }
         }
+        // Time Return itself. Drain the crop before the next fixture or repetition.
+        if tool.id == .crop { s.endPendingToolEdits() }
         return Row(document: name, tool: tool.name, down: down, dragMedian: Bench.percentile(drags, 0.5),
                    dragP95: Bench.percentile(drags, 0.95), dragMax: drags.max() ?? 0, up: up, finish: finish,
                    drags: drags.count)

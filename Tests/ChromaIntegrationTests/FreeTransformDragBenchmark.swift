@@ -1,5 +1,6 @@
 import ChromaCore
 @testable import ChromaRender
+@testable import ChromaTestSupport
 import ChromaTools
 @testable import ChromaUI
 import CoreGraphics
@@ -69,6 +70,22 @@ import Testing
         }
         Bench.reportFrames("\(name)_\(count)_frame_100", closeFrames)
         Bench.report("\(name)_\(count)_commit_ms", Bench.time { tool.commitPending(session) })
+    }
+
+    /// The resource benchmarks' drag ends with a finished frame and leaves no preview behind.
+    @Test func dragBenchmarkSmoke() throws {
+        let defaults = TestDefaults.make("transform-drag-smoke")
+        let app = AppModel(swatchDefaults: defaults)
+        app.openWindow = nil
+        app.toolOptions.selection.interpolation = .bilinear
+        let layer = Layer.pixels("Picture", buffer: PixelBuffer(width: 48, height: 40, fill: .black), at: IntPoint(x: 42, y: 43))
+        let document = Document(size: IntSize(width: 200, height: 180), layers: [layer])
+        let session = EditorSession(document: document, name: "Free Transform", app: app, viewDefaults: defaults)
+        let canvas = Compositor()
+        let context = BenchContext(baseline: 0, session: session, canvas: canvas, paintLayer: layer.id)
+        try context.transformDrag()
+        #expect(canvas.benchmarkFrameIsFinal)
+        #expect(session.transformPreview == nil)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["CHROMA_FEATHER_DRAG"] == "1"))

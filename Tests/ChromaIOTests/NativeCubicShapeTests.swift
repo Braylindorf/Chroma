@@ -32,6 +32,28 @@ import Testing
         return (doc, layer)
     }
 
+    @Test func cubicShapeAnchorsNeedRoomBelowTheLastGroup() throws {
+        var (document, layer) = try fixture()
+        for _ in 0..<124 { layer = .group("Group", children: [layer]) }
+        document.layers = [layer]
+        try withIOTestDirectory { directory in
+            let url = directory.appending(path: "Nested.chroma")
+            #expect(DocumentIO.fitsNativeGroupDepth(document))
+            try DocumentIO.writeNative(document, to: url)
+            let previous = try Data(contentsOf: url)
+            document.layers = [.group("Outer", children: [layer])]
+            #expect(!DocumentIO.fitsNativeGroupDepth(document))
+            do {
+                try DocumentIO.writeNative(document, to: url)
+                Issue.record("Saved a cubic shape past the manifest depth limit")
+            } catch IOError.writeFailed(let reason) {
+                #expect(reason.contains("Shape 1") && reason.contains("group"))
+            }
+            #expect(try Data(contentsOf: url) == previous)
+            #expect(try DocumentIO.read(from: url).allLayers.last?.kind == .shape)
+        }
+    }
+
     @Test(arguments: configurations) func roundTrip(mode: ColorMode, depth: BitDepth) throws {
         try withIOTestDirectory { directory in
             let (doc, layer) = try fixture(mode: mode, depth: depth)

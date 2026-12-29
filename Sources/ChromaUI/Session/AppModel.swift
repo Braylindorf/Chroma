@@ -60,6 +60,8 @@ public struct NewDocumentSpec: Hashable, Sendable {
 /// A link can be redirected, and two hard links are separate destinations for atomic replacement.
 nonisolated struct DocumentFile: Sendable {
     let url: URL
+    /// What is there. It is taken before any read, so a change during the read counts as one.
+    let record: FileRecord
 
     init(_ requested: URL) {
         // Ask a fresh URL for the spelling on disk, without reusing a resource value from a previous open.
@@ -71,6 +73,7 @@ nonisolated struct DocumentFile: Sendable {
             let resolved = file.resolvingSymlinksInPath()
             url = resolved.deletingLastPathComponent().resolvingSymlinksInPath().appending(path: resolved.lastPathComponent)
         }
+        record = FileRecord(url)
     }
 
     @concurrent static func resolve(_ url: URL) async -> Self { Self(url) }
@@ -90,6 +93,10 @@ public final class AppModel {
     @ObservationIgnored var pendingFileOpens: [FileOpen] = []
     /// A file is being read or its page chooser is up. Files opened meanwhile wait in `pendingFileOpens`.
     @ObservationIgnored var isOpeningFile = false
+    /// How many saves and exports failed. Quit compares it, because a failure has to be seen before the app goes away.
+    @ObservationIgnored var failedWrites = 0
+    /// Save attempts waiting for a PSB destination, keyed by write ID, with their session IDs.
+    @ObservationIgnored var psbQuestions: [UUID: UUID] = [:]
     /// Visible in Start or the active document for the duration of a slow read.
     var openingMessage: String?
 
@@ -258,18 +265,42 @@ public final class AppModel {
         return try .generic()
     }
 
-    /// The sessions already hold their resolved paths, so this lookup never consults the filesystem.
+    /// The sessions already hold their resolved paths and records, so this lookup never consults the filesystem.
+    /// The window that saves to a file comes before pages and other imports that were only read from it.
+    /// A file that was moved since its window opened it still belongs to that window.
     func session(for file: DocumentFile) -> EditorSession? {
-        sessions.first { $0.fileURL?.path == file.url.path }
+        let readers = sessions.filter { $0.fileURL?.path == file.url.path }
+        return readers.first(where: \.canSaveInPlace) ?? readers.first
+            ?? sessions.first { $0.canSaveInPlace && $0.fileRecord?.isSameFile(as: file.record) == true }
+    }
+
+    /// The windows whose Save writes to `url`, where `file` is. One of them can still know that file under an older name.
+    /// Imports that were only read from it aren't among them, except `reader`.
+    func owners(of url: URL, file: FileRecord, or reader: EditorSession? = nil) -> [EditorSession] {
+        sessions.filter {
+            ($0.canSaveInPlace || $0 === reader) && ($0.fileURL?.path == url.path || file.place != nil && $0.fileRecord?.place == file.place
+                || $0.fileRecord?.isSameFile(as: file) == true)
+        }
+    }
+
+    /// Shows the window that already has `file`.
+    private func reopen(_ file: DocumentFile) -> EditorSession? {
+        guard let existing = session(for: file) else { return nil }
+        if let old = existing.fileURL, old.path != file.url.path, SaveFormat(url: old) == SaveFormat(url: file.url) {
+            existing.setFile(file.url, record: existing.fileRecord?.moved(to: file.record.place))
+        }
+        showWindow(existing.id)
+        return existing
     }
 
     /// Reads on the caller's thread. The app opens files with `openInBackground`.
     @discardableResult
     public func open(_ url: URL) throws -> EditorSession {
         let file = DocumentFile(url)
-        if let existing = session(for: file) { showWindow(existing.id); return existing }
+        if let existing = reopen(file) { return existing }
         let input = try Self.read(file.url, with: openingColors)
-        return presentOpened(input.document, from: file.url, canSaveInPlace: input.canSaveInPlace)
+        return presentOpened(input.document, from: file.url, record: file.record, canSaveInPlace: input.canSaveInPlace,
+                             losses: input.losses)
     }
 
     /// Opens the file at `url`, or shows its window when it is already open. The windows keep responding while it is read.
@@ -279,27 +310,39 @@ public final class AppModel {
     }
 
     func openInBackground(_ file: DocumentFile, colors: OpeningColors) async throws -> EditorSession {
-        if let existing = session(for: file) { showWindow(existing.id); return existing }
+        if let existing = reopen(file) { return existing }
         let input = try await Task.detached(priority: .userInitiated) { try Self.read(file.url, with: colors) }.value
-        if let existing = session(for: file) { showWindow(existing.id); return existing }
-        return presentOpened(input.document, from: file.url, canSaveInPlace: input.canSaveInPlace)
+        if let existing = reopen(file) { return existing }
+        return presentOpened(input.document, from: file.url, record: file.record, canSaveInPlace: input.canSaveInPlace,
+                             losses: input.losses)
     }
 
     /// The color settings also give a file a profile where it had none.
-    nonisolated private static func read(_ url: URL, with colors: OpeningColors) throws -> (document: Document, canSaveInPlace: Bool) {
-        let input = try DocumentIO.readForEditing(from: url, labProfile: colors.labProfile, labConversion: colors.conversion)
-        return (colors.assumed.applied(to: input.document), input.canSaveInPlace)
+    nonisolated private static func read(_ url: URL, with colors: OpeningColors)
+        throws -> (document: Document, canSaveInPlace: Bool, losses: Set<PSDImportLoss>) {
+        var losses: Set<PSDImportLoss> = []
+        let input = try DocumentIO.readForEditing(from: url, labProfile: colors.labProfile, labConversion: colors.conversion) {
+            losses = $0
+        }
+        return (colors.assumed.applied(to: input.document), input.canSaveInPlace, losses)
     }
 
     /// Opens a window for a document that was read from `url`.
-    func presentOpened(_ document: Document, from url: URL, canSaveInPlace: Bool) -> EditorSession {
+    func presentOpened(_ document: Document, from url: URL, record: FileRecord? = nil, canSaveInPlace: Bool) -> EditorSession {
+        presentOpened(document, from: url, record: record, canSaveInPlace: canSaveInPlace, losses: [])
+    }
+
+    private func presentOpened(_ document: Document, from url: URL, record: FileRecord?, canSaveInPlace: Bool,
+                               losses: Set<PSDImportLoss>) -> EditorSession {
         let session = EditorSession(document: document, name: url.deletingPathExtension().lastPathComponent, app: self)
-        session.fileURL = url
+        session.psdImportLosses = losses
+        session.setFile(url, record: canSaveInPlace ? record?.rememberingContents(at: url) : record)
         session.requiresSaveAs = !canSaveInPlace
         return present(session)
     }
 
     public func close(_ session: EditorSession) {
+        session.stopRunningEdit()
         sessions.removeAll { $0 === session }
         if activeSession === session { activeSession = nil }
         if sessions.isEmpty { openStartWindow?() }

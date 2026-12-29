@@ -30,7 +30,7 @@ public extension EditorSession {
 
         var exactPixelEdit: String? {
             guard let l = activeLayer else { return "Select a layer first." }
-            if l.kind != .pixels { return "“\(l.name)” isn't a pixel layer. Rasterize it first." }
+            if l.kind != .pixels { return EditorSession.nonPixelLayerReason(l) }
             if l.locks.contains(.pixels) { return "“\(l.name)” is locked." }
             return nil
         }
@@ -78,13 +78,15 @@ public extension EditorSession {
         }
 
         var clearPixelRaster: String? {
-            if let reason = exactPixelEdit ?? EditorSession.exactAlphaLockReason(activeLayer) { return reason }
-            if activeLayer?.locks.contains(.transparency) == true { return "Transparency is locked." }
+            if let reason = exactPixelEdit { return reason }
+            if let reason = EditorSession.coverageLockReason(activeLayer, fallback: "Transparency is locked.") { return reason }
             if doc.colorMode == .cmyk, let id = doc.activeLayerID, !doc.isEffectivelyVisible(id) {
                 return "The layer is hidden."
             }
             return nil
         }
+
+        var makeSelection: String? { ImageOps.newMaskReason(doc.size) }
 
         public var needsSelection: String? { doc.selection == nil ? "Make a selection first." : nil }
 
@@ -127,6 +129,7 @@ public extension EditorSession {
 
         func loadSelection(for id: LayerID?) -> String? {
             guard let layer = layer(id) else { return "Select a layer first." }
+            if let makeSelection { return makeSelection }
             return SelectionOps.hasCoverage(layer, canvas: doc.size) ? nil : "The layer has no pixels to select."
         }
 
@@ -143,30 +146,73 @@ public extension EditorSession {
             if plan.bakesRuns, !sib.layers[plan.range.lowerBound].isVisible {
                 return "Show the clipping base to merge these layers."
             }
+            let bases = basesToGroup(before: plan, of: id, onto: below)
+            if let name = bases.first.flatMap({ doc.layer($0) })?.name {
+                let others = bases.count == 1 ? "" : bases.count == 2 ? " and 1 other layer being merged" : " and \(bases.count - 1) other layers being merged"
+                return "Merging could change the picture. To merge anyway, turn on Blend Clipped Layers as Group in Blending Options for “\(name)”\(others)."
+            }
+            if !plan.keepsBaseAppearance, let name = doc.layerLosingEffectBackdrop(in: sib.layers[plan.range], besides: id) {
+                return "Effects on “\(name)” blend with layers below the merge. Use Merge Visible to keep their appearance."
+            }
             return mergeCompositeReason
         }
 
-        private var mergeCompositeReason: String? {
+        /// The fewest layers whose clipped layers have to blend as a group to allow the merge. A base that is merged with a layer
+        /// clipped to it takes its other clipped layers along only while they blend on their own.
+        private func basesToGroup(before plan: EditorSession.MergeDownPlan, of id: LayerID, onto below: Layer) -> [LayerID] {
+            let bases = doc.basesLosingTheirBackdrop(ifMerging: plan.range, besides: id)
+            guard bases.count > 1, below.separatesClippedLayers else { return bases }
+            var grouped = doc
+            grouped.updateLayer(below.id) { $0.blendsClippedLayersAsGroup = true }
+            guard let siblings = grouped.siblings(of: id) else { return bases }
+            let smaller = EditorSession.mergeDownPlan(in: siblings.layers, index: siblings.index)
+            let others = grouped.basesLosingTheirBackdrop(ifMerging: smaller.range, besides: id)
+            return others.count + 1 < bases.count ? [below.id] + others : bases
+        }
+
+        fileprivate var mergeCompositeReason: String? {
             EditorSession.reason(.merge, exact16: doc.exact16BitEditingUnavailableReason, mode: doc.colorMode, depth: doc.bitDepth)
         }
 
-        public var mergeVisible: String? {
-            if let reason = mergeCompositeReason { return reason }
-            var visible = 0
-            for l in doc.layers where l.isVisible { visible += 1; if visible > 1 { return nil } }
-            return "Only one layer is visible."
+        public var mergeVisible: String? { mergeVisible(including: { _ in }) }
+
+        func mergeVisible(including include: (LayerID) -> Void) -> String? {
+            mergeCompositeReason ?? doc.layerCensus(merging: include).mergeVisibleReason
         }
 
         public var flatten: String? {
             if let reason = mergeCompositeReason { return reason }
-            return isFlat ? "The image is already flat." : nil
+            if isFlat { return "The image is already flat." }
+            // The dense path holds both the composite and its white matte at once.
+            guard doc.colorMode != .cmyk, doc.pixelFormat != .rgba32f, exact16Reason == nil else { return nil }
+            return DocumentSizeLimit.reason(doc.size, bytesPerPixel: 2 * PixelBuffer.bytesPerPixel,
+                                            memory: EditorSession.flattenMemory)
         }
 
-        /// One Background layer with nothing left to bake. A layer that can move may have transparency, which flattening fills.
+        /// Position lock makes a Background, but its pixels can still let the white matte through.
         private var isFlat: Bool {
-            guard doc.layers.count == 1, let l = doc.layers.first else { return false }
-            return l.kind == .pixels && l.locks.contains(.position) && l.isVisible && l.mask == nil && l.vectorMask?.affectsCoverage != true && l.style == nil
-                && l.opacity == 1 && l.fillOpacity == 1 && l.blendMode == .normal
+            guard doc.layers.count == 1, let layer = doc.layers.first, layer.isBackgroundLayer,
+                  layer.isVisible, layer.mask == nil, layer.vectorMask?.affectsCoverage != true, layer.style == nil,
+                  layer.opacity == 1, layer.fillOpacity == 1, layer.blendMode == .normal, layer.knockout == .none,
+                  let key = FlattenRaster(layer.content, size: doc.size) else { return false }
+            if let cached = session.flattenCoverage, cached.key == key { return cached.opaque }
+
+            // Bound the cost of a cold menu query. Flatten itself records opaque output at every size.
+            guard doc.size.area <= 4096 else { return false }
+            func coversCanvas(_ opaque: (IntPoint) -> Bool) -> Bool {
+                for y in 0..<doc.size.height {
+                    for x in 0..<doc.size.width where !opaque(IntPoint(x: x, y: y)) { return false }
+                }
+                return true
+            }
+            let opaque: Bool
+            switch layer.content {
+            case .pixels(let raster): opaque = coversCanvas { raster.pixel(atDocument: $0).w == 1 }
+            case .inks(let raster): opaque = coversCanvas { raster.sample(at: $0).alpha == raster.format.maximum }
+            default: return false
+            }
+            session.flattenCoverage = (key, opaque)
+            return opaque
         }
 
         public var rasterize: String? { rasterize(for: doc.activeLayerID) }
@@ -191,20 +237,54 @@ public extension EditorSession {
 
         /// Ungrouping removes the group and keeps its children, so an empty group goes the way of a deleted layer.
         func ungroup(for id: LayerID?) -> String? {
-            guard let l = layer(id), let children = l.children else { return "Select a group to ungroup." }
-            if l.vectorMask != nil, children.count != 1 || children.first?.vectorMask != nil {
+            guard let id, let siblings = doc.siblings(of: id) else { return "Select a group to ungroup." }
+            let group = siblings.layers[siblings.index]
+            guard let children = group.children else { return "Select a group to ungroup." }
+            if group.vectorMask != nil, children.count != 1 || children.first?.vectorMask != nil {
                 return "Keep the layers grouped to retain the group’s vector mask."
             }
-            return children.isEmpty ? EditorSession.lastLayerDeletionReason(in: doc, removing: [l.id]) : nil
+            if group.mask != nil {
+                // Two masks on the same layer are multiplied before downsampling, unlike
+                // masks on separate layers. Even a child with only a vector mask needs its group.
+                guard children.count == 1, let child = children.first, child.mask == nil, child.vectorMask == nil else {
+                    return "The group’s mask needs a single layer with no mask of its own."
+                }
+                // A group mask clips the finished composite. A child mask can instead shape effects,
+                // change a clipping stack or act before the child blends with its backdrop.
+                guard group.isVisible, group.artboard == nil, group.opacity == 1, group.fillOpacity == 1,
+                      group.blendMode == .passThrough || group.blendMode == .normal,
+                      group.knockout == .none, group.style?.drawsEffects != true, !group.isClippingMask,
+                      !Document.hasClippedLayers(above: siblings.index, in: siblings.layers),
+                      !child.isGroup, child.kind != .adjustment, child.blendMode == .normal,
+                      child.knockout == .none, child.style?.drawsEffects != true, !child.isClippingMask else {
+                    return "Keep the layers grouped to preserve how the mask affects the image."
+                }
+                if child.isBackgroundLayer, doc.layers.first?.id == id, Layer.revealsBackground(doc.layers) {
+                    return "Keep the group so a knockout won’t reveal the masked layer as the Background."
+                }
+                if case .gradientFill(let fill) = child.content, fill.bounds(in: doc.bounds, for: group) != doc.bounds {
+                    return "Moving the group mask would change the gradient. Turn off “Align with layer” first."
+                }
+            }
+            return children.isEmpty ? EditorSession.lastLayerDeletionReason(in: doc, removing: [id]) : nil
         }
 
         public var hasMask: String? { activeLayer?.mask == nil ? "The layer has no mask." : nil }
+
+        var newEffectLayer: String? {
+            EditorSession.reason(.adjustmentLayer, exact16: exact16Reason, mode: doc.colorMode, depth: doc.bitDepth)
+                ?? ImageOps.newMaskReason(doc.size, word: exact16Reason != nil)
+        }
+
+        func newLayerMask(for layer: Layer) -> String? {
+            ImageOps.newMaskReason(doc.size, word: doc.pixelFormat == .rgba16u || layer.raster?.surface.format == .rgba16u)
+        }
 
         public var canAddMask: String? { canAddMask(for: doc.activeLayerID) }
 
         func canAddMask(for id: LayerID?) -> String? {
             guard let l = layer(id) else { return "Select a layer first." }
-            return l.mask == nil ? nil : "The layer already has a mask."
+            return l.mask == nil ? newLayerMask(for: l) : "The layer already has a mask."
         }
 
         public var applyMask: String? { applyMask(for: doc.activeLayerID) }
@@ -215,11 +295,11 @@ public extension EditorSession {
             if l.mask == nil { return "The layer has no mask." }
             if doc.colorMode == .cmyk {
                 guard l.inkRaster != nil else { return "Masks can be applied to pixel layers only." }
-                return l.locks.contains(.pixels) || l.locks.contains(.transparency)
-                    ? CMYKDocumentError.lockedMaskApplication.errorDescription : nil
+                return l.locks.preventsCoverageChange ? CMYKDocumentError.lockedMaskApplication.errorDescription : nil
             }
             if [.gradientFill, .patternFill].contains(l.kind) { return EditorSession.fillRasterizeReason(l, in: doc) }
-            return l.kind == .pixels ? EditorSession.exactAlphaLockReason(l) : "Masks can be applied to pixel layers only."
+            guard l.kind == .pixels else { return "Masks can be applied to pixel layers only." }
+            return EditorSession.coverageLockReason(l, fallback: "Unlock pixels and transparency to apply the layer mask.")
         }
 
         func addVectorMask(for id: LayerID?) -> String? {
@@ -314,7 +394,29 @@ public extension EditorSession {
 }
 
 extension EditorSession {
+    @TaskLocal static var flattenMemory = ProcessInfo.processInfo.physicalMemory
+
+    /// Revisions are unique across native ink and RGB rasters. Translation leaves a revision unchanged.
+    struct FlattenRaster: Equatable {
+        let revision: UInt64
+        let offset: IntPoint
+        let size: IntSize
+
+        init?(_ content: LayerContent, size: IntSize) {
+            switch content {
+            case .pixels(let raster): (revision, offset) = (raster.surface.storageRevision, raster.offset)
+            case .inks(let raster): (revision, offset) = (raster.revision, raster.offset)
+            default: return nil
+            }
+            self.size = size
+        }
+    }
+
     var quickPNGReason: String? { menuFacts.quickPNGReason }
+
+    var updateEffectsAndFillsReason: String? {
+        inkReason(.layerEffects) ?? (menuFacts.style.hasEarlierDrawing ? nil : "No effects or fills need updating.")
+    }
 
     /// Why File ▸ Print and Page Setup can't open, or nil.
     var printReason: String? {
@@ -332,9 +434,20 @@ extension EditorSession {
         document.lastLayerDeletionReason(removing: ids)
     }
 
+    /// Why a non-pixel layer can't take pixel edits. Only kinds Rasterize accepts are told to rasterize.
+    static func nonPixelLayerReason(_ layer: Layer) -> String {
+        switch layer.kind {
+        case .text, .shape, .solidColor, .gradientFill, .patternFill:
+            "“\(layer.name)” isn't a pixel layer. Rasterize it first."
+        default:
+            "“\(layer.name)” isn't a pixel layer. Select a pixel layer."
+        }
+    }
+
     static func rasterizeReason(_ layer: Layer, in document: Document) -> String? {
         if let raster = layer.raster, raster.surface.format == .rgba16u, layer.style?.hasVisibleEffects == true {
             if let reason = document.exactCompositeReason ?? Compositor.exactStyleBakeReason(layer) { return reason }
+            if !layer.transparencyShapesLayer { return nil }
             // Menu facts ask after every commit, so this stops at the first stored sample instead of measuring the plane.
             let hasSamples = raster.declaredExtent != nil || raster.surface.tiles.values.contains { tile in
                 tile.uniformPixelBits.map { $0 != 0 } ?? tile.withUnsafeBytes { bytes in bytes.contains { $0 != 0 } }
@@ -358,10 +471,10 @@ extension EditorSession {
         return nil
     }
 
-    static func exactAlphaLockReason(_ layer: Layer?) -> String? {
-        guard let layer, layer.raster?.surface.format == .rgba16u,
-              layer.locks.contains(.transparency) || layer.locks.contains(.pixels) else { return nil }
-        return "Unlock pixels and transparency to change exact 16-bit coverage."
+    static func coverageLockReason(_ layer: Layer?, fallback: String) -> String? {
+        guard let layer, layer.locks.preventsCoverageChange else { return nil }
+        return layer.raster?.surface.format == .rgba16u
+            ? "Unlock pixels and transparency to change exact 16-bit coverage." : fallback
     }
 
     static func clippingMaskUnavailableReason(in document: Document, for id: LayerID?) -> String? {
@@ -387,6 +500,7 @@ public struct MenuFacts: Equatable, Sendable {
     /// Layer ▸ Create/Release Clipping Mask.
     public var isClippingMask = false
     var clippingMaskReason: String?
+    var mergeVisibleReason: String?
     var artboardExportReason: String?
     /// Type ▸ Convert to Paragraph/Point Text (nil: no text layer).
     public var paragraphText: Bool?
@@ -433,6 +547,7 @@ public struct MenuFacts: Equatable, Sendable {
         public var selectionHasStyle = false
         public var hasStyledLayers = false
         public var allEffectsHidden = false
+        var hasEarlierDrawing = false
     }
 
     @MainActor init() {}
@@ -440,10 +555,13 @@ public struct MenuFacts: Equatable, Sendable {
     @MainActor init(_ session: EditorSession) {
         let a = EditorSession.Availability(doc: session.document, session: session)
         clippingMaskReason = a.clippingMask
-        reasons = [a.needsLayer, a.needsPixelLayer, a.needsSelection, a.copy, a.mergeDown, a.mergeVisible, a.flatten,
+        let census = session.document.layerCensus()
+        mergeVisibleReason = a.mergeCompositeReason ?? census.mergeVisibleReason
+        reasons = [a.needsLayer, a.needsPixelLayer, a.needsSelection, a.copy, a.mergeDown, a.flatten,
                    a.rasterize, a.ungroup, a.hasMask, a.canAddMask, a.applyMask, a.arrange(up: true),
                    a.arrange(up: false), a.deleteLayer, a.clearGuides, a.exactPixelEdit, a.fill, a.copyPixels, a.cutPixels, a.clearPixels,
-                   a.patternFill, a.stroke, a.preserveFillTransparency, a.loadSelection, a.group, a.definePattern]
+                   a.patternFill, a.stroke, a.preserveFillTransparency, a.loadSelection, a.group, a.definePattern,
+                   a.makeSelection, a.newEffectLayer]
         let active = session.document.activeLayer
         activeRasterFormat = active?.raster?.surface.format
         if session.paintTarget == .mask { maskEditReason = a.fill }
@@ -479,9 +597,8 @@ public struct MenuFacts: Equatable, Sendable {
         exact16Reason = a.exact16Reason
         quickPNGReason = ExportFormat.png.unavailableReason(in: doc.colorMode)
         pixelAspectRatio = doc.pixelAspectRatio
-        let census = doc.styleCensus
         style = StyleFacts(hasActiveLayer: active != nil, problem: session.styleProblem(active), activeHasStyle: active?.style != nil,
                            activeHasPatternOverlay: active?.style?.patternOverlay != nil, selectionHasStyle: doc.selectionHasStyle, hasStyledLayers: census.styled > 0,
-                           allEffectsHidden: census.styled > 0 && census.enabled == 0)
+                           allEffectsHidden: census.styled > 0 && census.enabled == 0, hasEarlierDrawing: census.earlier)
     }
 }

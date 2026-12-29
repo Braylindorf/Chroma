@@ -7,6 +7,7 @@ struct BlendModePicker: View {
     /// Groups add Pass Through at the top.
     var includesPassThrough = false
     var label = "Blend mode"
+    @Environment(\.disabledReason) private var disabledReason
 
     var body: some View {
         Picker(label, selection: $mode) {
@@ -21,6 +22,6 @@ struct BlendModePicker: View {
         }
         .labelsHidden()
         .pickerStyle(.menu)
-        .help(label)
+        .help(disabledReason ?? label)
     }
 }

@@ -26,8 +26,22 @@ public final class EditorSession: Identifiable, ToolContext {
     public let id = UUID()
     public var displayName: String
     public var fileURL: URL?
+    /// The file at `fileURL` as this window last read or wrote it. Without one, Save can't tell whether it changed.
+    @ObservationIgnored var fileRecord: FileRecord? {
+        // Nobody compares with the contents of a file that was replaced.
+        didSet {
+            fileRevision += 1
+            fileIsMissing = false
+            if let fileRecord, fileRecord.contents != oldValue?.contents { oldValue?.contents?.cancel() }
+        }
+    }
+    /// A save can replace the file at the same URL while Close is looking for it.
+    @ObservationIgnored private(set) var fileRevision = 0
+    @ObservationIgnored private(set) var fileIsMissing = false
     /// Imported pictures retain their source URL for window reuse, even when they need a new save destination.
     var requiresSaveAs = false
+    /// Source-only data is absent from the document and cannot be recovered from a save snapshot.
+    @ObservationIgnored var psdImportLosses: Set<PSDImportLoss> = []
     /// Unsaved changes since the last save/open (undoing back to the saved state clears it). Stored and
     /// written only when it flips, so the window's edited dot doesn't re-render on every commit.
     public private(set) var isDirty = false
@@ -47,6 +61,8 @@ public final class EditorSession: Identifiable, ToolContext {
     @ObservationIgnored var inkConversion: (() -> Void)?
     var isConvertingMode = false
     @ObservationIgnored var isTransferringImage = false
+    /// The edit `isConvertingMode` stands for. Close and Quit wait for it, because it isn't in the history yet.
+    @ObservationIgnored var runningEdit: RunningEdit?
     @ObservationIgnored private var savedPixelAspectRatio: PixelAspectRatio = .square
 
     // MARK: Document & history
@@ -163,6 +179,12 @@ public final class EditorSession: Identifiable, ToolContext {
             } else if case .adjustment(let kind) = newValue, paintTarget == .mask {
                 if let reason = adjustmentReason(kind) { showMessage(reason); return }
             } else if let op = newValue?.inkOperation, !allows(op) { return }
+            if newValue == .colorRange {
+                // The dialog reads the picture, so an edit of it is finished by then. A selection being outlined changes none
+                // of it and can go on after the dialog.
+                let outlines = [ToolID.Group.marquee, .lasso, .wand].contains(activeToolID.group)
+                endPendingToolEdits(sparing: outlines ? activeToolID : nil)
+            }
             // A dialog reads the colors before the command it runs finishes them.
             if newValue != nil { finishColorSamples() }
             if case .colorPicker(let target) = newValue, paintTarget == .pixels, let format = document.inkFormat {
@@ -203,6 +225,8 @@ public final class EditorSession: Identifiable, ToolContext {
     }
     /// The active text layer's text and what its letters allow, so a commit elsewhere doesn't lay it out again.
     @ObservationIgnored var convertibleLetters: (text: TextContent, letters: TypeConversion.Letters)?
+    /// One verified result for Flatten Image. Pixel edits, placement and canvas changes all change the key.
+    @ObservationIgnored var flattenCoverage: (key: FlattenRaster, opaque: Bool)?
     /// What the menu bar shows about the document (see `MenuFacts`); written only when it changes.
     public private(set) var menuFacts = MenuFacts()
     private(set) var pathPaintAvailability: PathOps.PaintAvailability
@@ -313,6 +337,64 @@ public final class EditorSession: Identifiable, ToolContext {
     // MARK: Rendering hooks (set by the canvas view)
     @ObservationIgnored public internal(set) var transformPreview: TransformPreview?
     @ObservationIgnored var onTransformPreview: ((TransformPreview?) -> Void)?
+    @ObservationIgnored private var canvasDraft: Document?
+    @ObservationIgnored private(set) var canvasPaintTimestamp: Double?
+    @ObservationIgnored private var patternRefinement: Task<Void, Never>?
+
+    /// Only the canvas gets a draft during invalidation. History, tools, sampling and file
+    /// commands always read the live document.
+    var canvasDocument: Document { canvasDraft ?? document }
+
+    public var supportsBrushPreview: Bool { onInvalidate != nil }
+
+    public func invalidatePaint(_ rect: IntRect, timestamp: Double) {
+        canvasPaintTimestamp = timestamp
+        defer { canvasPaintTimestamp = nil }
+        invalidate(rect)
+    }
+
+    public func previewBrush(_ raster: RasterContent, layer: LayerID, dirty: IntRect, timestamp: Double) {
+        guard let onInvalidate else { return }
+        var draft = document
+        draft.updateLayer(layer) { $0.content = .pixels(raster) }
+        canvasDraft = draft
+        canvasPaintTimestamp = timestamp
+        defer { canvasDraft = nil; canvasPaintTimestamp = nil }
+        onInvalidate(dirty)
+    }
+
+    func redrawPattern(_ id: LayerID, live fill: PatternFill?, overlay: Bool) {
+        patternRefinement?.cancel()
+        patternRefinement = nil
+        if let fill, let onInvalidate {
+            let draft = fill.placementPreview(zoom: viewSummary.zoom)
+            if draft != fill {
+                var copy = document
+                copy.updateLayer(id) {
+                    if overlay { $0.style?.patternOverlay?.fill = draft }
+                    else { $0.content = .patternFill(draft) }
+                }
+                canvasDraft = copy
+                defer { canvasDraft = nil }
+                // A pause or interrupted gesture must also restore the current, exact picture.
+                patternRefinement = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(150))
+                    if !Task.isCancelled { self?.finishPatternPreview() }
+                }
+                onInvalidate(nil)
+                return
+            }
+        }
+        onInvalidate?(nil)
+    }
+
+    func finishPatternPreview() {
+        guard let pending = patternRefinement else { return }
+        pending.cancel()
+        patternRefinement = nil
+        onInvalidate?(nil)
+    }
+
     @ObservationIgnored public var onInvalidate: ((IntRect?) -> Void)?
     @ObservationIgnored public let compositor = Compositor()
     @ObservationIgnored public let filterEngine = FilterEngine()
@@ -488,6 +570,10 @@ public final class EditorSession: Identifiable, ToolContext {
         onOverlayInvalidate?()
     }
 
+    public func invalidateBrushOutline(for tool: ToolID) {
+        if (canvasHost as? CanvasNSView)?.updateBrushOutline(for: tool) != true { invalidateOverlay() }
+    }
+
     func refreshPathTransform() {
         // A tool made for the other kind of document is about to be replaced.
         let tool = usingInkTools == (document.colorMode == .cmyk) ? toolCache[app.activeToolID] : nil
@@ -549,6 +635,10 @@ public final class EditorSession: Identifiable, ToolContext {
     func finishForegroundInkSample() { PaintTools.finishForegroundInkSample(in: self) }
 
     public func swatchRevision(background: Bool) -> Int { background ? app.backgroundRevision : app.foregroundRevision }
+    public func storedSwatch(background: Bool) -> RGBA { background ? app.backgroundColor : app.foregroundColor }
+    public func restoreSwatch(_ color: RGBA, background: Bool) {
+        if background { app.backgroundColor = color } else { app.foregroundColor = color }
+    }
 
     private func createCompositeCacheSources() {
         let expire: @Sendable () -> Void = { [weak self] in
@@ -775,10 +865,12 @@ public final class EditorSession: Identifiable, ToolContext {
             }
         }
         let previous = documentRevision
+        let previousStructure = structureRevision
         update(&document)
         update(&committedDocument)
         PaintTools.groupDisclosureDidChange(from: previous, in: self)
         structureDidChange(pixels: false)
+        SelectionTools.groupDisclosureDidChange(from: previousStructure, in: self, update: update)
     }
 
     fileprivate func modifyImmediatelyWithoutHistory(_ body: (inout Document) -> Void) {
@@ -919,18 +1011,49 @@ public final class EditorSession: Identifiable, ToolContext {
 
     // MARK: Saving
 
+    /// Another window saved over this one's file. The document here is in no file anymore, so it is unsaved and Save
+    /// asks for a new place.
+    func loseFile() {
+        guard let lost = fileURL else { return }
+        fileURL = nil
+        fileRecord = nil
+        psdImportLosses.removeAll()
+        markNeverSaved()
+        showMessage("Another window saved over “\(lost.lastPathComponent)”. Save this version under a new name to keep it.")
+    }
+
+    /// Names the file this window shows, and what this window knows about it.
+    func setFile(_ url: URL, record: FileRecord?) {
+        fileURL = url
+        fileRecord = record
+        displayName = url.deletingPathExtension().lastPathComponent
+    }
+
     public func markSaved(to url: URL) {
-        markSaved(to: url, at: history.current.id, pixelAspectRatio: document.pixelAspectRatio)
+        markSaved(to: url, record: nil, at: history.current.id, pixelAspectRatio: document.pixelAspectRatio)
     }
 
     /// Records that the current history state matches the file on disk (clears `isDirty`).
     public func markSavedAtCurrentState() {
         setSavedEntry(history.current.id, pixelAspectRatio: document.pixelAspectRatio)
     }
+    /// Which edit the document stands at. Two equal values mean that nothing changed in between.
+    struct EditState: Equatable {
+        fileprivate let entry: UUID
+        fileprivate let pixelAspectRatio: PixelAspectRatio
+    }
+    var editState: EditState { EditState(entry: history.current.id, pixelAspectRatio: document.pixelAspectRatio) }
+
     /// Marks a document that exists in no file, so closing it asks to save even before its first edit.
     func markNeverSaved() { savedHistoryEntryID = nil }
+    /// Keep the original destination and its replacement checks if the person chooses Save.
+    func markFileMissing() {
+        fileIsMissing = true
+        markNeverSaved()
+    }
     /// Marks a specific history entry as the saved state (saves that started before later edits).
     func setSavedEntry(_ id: UUID, pixelAspectRatio: PixelAspectRatio) {
+        fileIsMissing = false
         savedPixelAspectRatio = pixelAspectRatio
         savedHistoryEntryID = id
     }

@@ -22,11 +22,12 @@ struct CharacterNumberRow: View {
 
     var body: some View {
         let help = value == nil ? "Mixed. Enter a number to set them all." : help
+        let exact = Binding(get: { value ?? first }, set: { set($0) })
         let number = Binding(get: { value ?? first }, set: { set(NumberText.quantize($0, precision: precision)) })
         let step = pow(10, -Double(precision))
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline) {
-                ScrubLabel(title: label, value: number, range: range, perPoint: perPoint, precision: precision, onCommit: onCommit)
+                ScrubLabel(title: label, value: exact, range: range, perPoint: perPoint, precision: precision, onCommit: onCommit)
                 Spacer(minLength: Theme.space2)
                 CharacterNumberField(label: label, value: value, first: first, range: range, precision: precision, unit: unit,
                                      step: step, set: set, onCommit: onCommit)

@@ -10,6 +10,21 @@ extension ImageOps {
     static func commitCrop(_ doc: Document, rotation: RotationGeometry, rect: IntRect, samplingRect: CGRect? = nil,
                            aspect: Double, output: CropOutput, deletePixels: Bool, interpolation: Interpolation)
     throws -> (Document, CGAffineTransform)? {
+        let plan = try prepareCrop(doc, rotation: rotation, rect: rect, samplingRect: samplingRect,
+                                   aspect: aspect, output: output, deletePixels: deletePixels, interpolation: interpolation)
+        return try plan.map { (try $0.apply { true }, $0.transform) }
+    }
+
+    struct CropPlan: Sendable {
+        let size: IntSize
+        let transform: CGAffineTransform
+        let apply: @Sendable (() -> Bool) throws -> Document
+    }
+
+    /// Resolve output dimensions and allocation limits before a tool submits expensive pixel work.
+    static func prepareCrop(_ doc: Document, rotation: RotationGeometry, rect: IntRect, samplingRect: CGRect?,
+                            aspect: Double, output: CropOutput, deletePixels: Bool, interpolation: Interpolation)
+    throws -> CropPlan? {
         if let reason = InkOperation.crop.reason(mode: doc.colorMode, depth: doc.bitDepth) {
             throw CropError(reason: reason)
         }
@@ -53,28 +68,32 @@ extension ImageOps {
                 guard kept.isEmpty || mapping.bounds(of: kept).map({ fitsCropMask($0) }) == true else { throw invalidExtent }
             }
         }
-        var result = doc
-        if rotates && (scaling || samplingRect != nil) {
-            guard let final = resizedRotatedCrop(doc, rotation: rotation, rect: rect, plane: plane, size: size, scale: scale,
-                                                shift: shift, transform: transform, deletePixels: deletePixels,
-                                                interpolation: interpolation) else { throw invalidExtent }
-            result = final
-        } else {
-            if rotates {
-                guard let aligned = mapped(doc, to: rotation.size, mapping: ImageMapping(rotation.transform),
-                                           interpolation: interpolation, boundedSolidFills: !rotation.isQuarterTurn)
-                else { throw invalidExtent }
-                result = aligned
+        if !rotates, cropping, !fitsSelection(rect.size, in: doc) { throw invalidExtent }
+        return CropPlan(size: size, transform: transform) { [size] shouldContinue in
+            var result = doc
+            if rotates && (scaling || samplingRect != nil) {
+                guard let final = resizedRotatedCrop(doc, rotation: rotation, rect: rect, plane: plane, size: size, scale: scale,
+                                                    shift: shift, transform: transform, deletePixels: deletePixels,
+                                                    interpolation: interpolation) else { throw invalidExtent }
+                result = final
+            } else {
+                if rotates {
+                    guard let aligned = mapped(doc, to: rotation.size, mapping: ImageMapping(rotation.transform),
+                                               interpolation: interpolation, boundedSolidFills: !rotation.isQuarterTurn)
+                    else { throw invalidExtent }
+                    result = aligned
+                }
+                if cropping {
+                    guard fitsSelection(rect.size, in: result) else { throw invalidExtent }
+                    result = cropFrame(result, to: rect, deletePixels: deletePixels, shouldContinue: shouldContinue)
+                    guard shouldContinue() else { throw CancellationError() }
+                }
+                if scaling { result = resizeImage(result, to: size, interpolation: interpolation) }
+                guard result.size == size else { throw invalidExtent }
             }
-            if cropping {
-                guard fitsSelection(rect.size, in: result) else { throw invalidExtent }
-                result = cropFrame(result, to: rect, deletePixels: deletePixels)
-            }
-            if scaling { result = resizeImage(result, to: size, interpolation: interpolation) }
-            guard result.size == size else { throw invalidExtent }
+            result.resolution = resolution
+            return result
         }
-        result.resolution = resolution
-        return (result, transform)
     }
 
     private static func resizedRotatedCrop(_ doc: Document, rotation: RotationGeometry, rect: IntRect, plane: CGRect,
@@ -102,15 +121,12 @@ extension ImageOps {
             }
             // Update the vector before rendering. An authoritative cache uses the combined mapping
             // so it is sampled only once.
-            let originalMask = layer.mask
-            let originalVectorMask = layer.vectorMask
-            layer.mask = nil
-            layer.vectorMask = nil
             if layer.kind == .text || layer.kind == .shape {
                 if plane == rect.cgRect {
                     _ = VectorGeometry.apply(&layer, affine: rotation.transform, colorSpace: colorSpace,
                                              format: format, renderCache: false)
-                    VectorGeometry.translate(&layer, by: .zero - rect.origin, colorSpace: colorSpace, format: format, renderCache: false)
+                    VectorGeometry.translateContent(&layer, by: .zero - rect.origin, colorSpace: colorSpace,
+                                                    format: format, renderCache: false)
                 } else {
                     _ = VectorGeometry.apply(&layer, affine: rotation.transform.concatenating(shift),
                                              colorSpace: colorSpace, format: format, renderCache: false)
@@ -131,9 +147,8 @@ extension ImageOps {
                     if exactFill { raster.surface = raster.surface.converted(to: .rgba16u) }
                 }
             }
-            layer.vectorMask = originalVectorMask
             guard VectorMaskGeometry.apply(&layer, mapping: mapping) else { success = false; return }
-            if var mask = originalMask {
+            if var mask = layer.mask {
                 let source = mask.bounds.offset(by: mask.origin)
                 // Match the intermediate mask extent, including the crop's clipping rule.
                 guard let stored = rotationMap.bounds(of: source) else { success = false; return }
@@ -158,6 +173,8 @@ extension ImageOps {
                                                       interpolation: interpolation, outside: mask.defaultValue)
                 }
                 mask.origin = output.isEmpty ? .zero : output.origin
+                mask.adjustments = mask.adjustments.scaled(by: transform)
+                if mask.featherCanvas != nil { mask.featherCanvas = size }
                 mask.touch()
                 layer.mask = mask
             }

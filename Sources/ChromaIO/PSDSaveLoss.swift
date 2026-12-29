@@ -2,6 +2,10 @@ import ChromaCore
 
 /// Something a person can edit in a document that a PSD made from it does not keep.
 public enum PSDSaveLoss: Hashable, Sendable {
+    /// Other readers may open only the composite above 8,000 layers and groups.
+    case layerCount
+    /// Other readers may move layers out of groups nested more than ten levels deep.
+    case groupDepth
     /// Bitmap files hold a single merged image, without layers or anything a layer carries.
     case layers
     /// Text layers are written as pixels.
@@ -18,8 +22,14 @@ public enum PSDSaveLoss: Hashable, Sendable {
     case replacedPixelMasks
     /// A disabled or empty vector mask has no coverage and no encodable path.
     case omittedVectorMasks
+    /// A cached fill can have a separate outline used only for drawing layer effects.
+    case omittedEffectOutlines
     /// The writer leaves out an adjustment layer it cannot encode.
     case adjustment(AdjustmentKind)
+    /// An adjustment uses an earlier formula, which the format can't state.
+    case earlierFormulas
+    /// A solid color's transparency becomes Opacity, and effects that depend on it are drawn as on an opaque shape.
+    case translucentFills
     /// Document paths too far from the canvas for the format, by name. `writePSD` refuses them until
     /// `withoutDistantPSDPaths` takes them out.
     case omittedPaths([String])
@@ -28,27 +38,41 @@ public enum PSDSaveLoss: Hashable, Sendable {
 public extension DocumentIO {
     /// What `writePSD` would flatten or leave out, each kind once. Empty when the layers reopen as they are.
     static func psdSaveLosses(in document: Document) -> [PSDSaveLoss] {
-        let distant = PSDPathResources.distantPaths(in: document)
+        psdSaveLosses(in: document, exporting: false)
+    }
+
+    /// Export asks only about limits on reopening the tree. It leaves the source untouched.
+    package static func psdSaveLosses(in document: Document, exporting: Bool) -> [PSDSaveLoss] {
+        let distant = exporting ? [] : PSDPathResources.distantPaths(in: document)
         var losses: [PSDSaveLoss] = distant.isEmpty ? [] : [.omittedPaths(distant.map(PSDPathResources.displayName))]
         if document.colorMode == .bitmap {
-            guard let layer = document.layers.first else { return losses }
+            guard !exporting, let layer = document.layers.first else { return losses }
             if document.layers.count != 1 || !isPlainImage(layer, in: document.bounds) { losses.append(.layers) }
             return losses
         }
         func add(_ loss: PSDSaveLoss) { if !losses.contains(loss) { losses.append(loss) } }
-        for layer in document.allLayers {
+        // Count each group once, independent of the closing records in the file.
+        var count = 0
+        for (layer, depth) in document.layerTree {
+            count += 1
+            if count == 8_001 { add(.layerCount) }
+            if depth == 10, layer.children != nil { add(.groupDepth) }
+            if exporting { continue }
+            if layer.effectShapeMask != nil { add(.omittedEffectOutlines) }
             var keepsPattern = false
             switch layer.content {
             case .text: add(.text)
             case .shape: add(.shapes)
+            case .solidColor(let color) where color.a > 0 && color.a < 1 && layer.style?.followsShapeOpacity == true: add(.translucentFills)
             case .patternFill(let fill):
                 keepsPattern = PSDPatterns.Writer.keepsEditable(fill, mode: document.colorMode)
                 if !keepsPattern { add(.patternFills) }
             case .adjustment(let adjustment):
-                if let blocks = try? PSDAdjustments.write(adjustment), blocks.isEmpty {
+                if (try? PSDAdjustments.write(adjustment, mode: document.colorMode))?.isEmpty != false {
                     add(.adjustment(adjustment.kind))
                     continue // The writer leaves out the whole layer.
                 }
+                if adjustment.usesEarlierFormula, adjustment.dependsOnFormula { add(.earlierFormulas) }
             default: break
             }
             if let vector = layer.vectorMask,
@@ -74,7 +98,7 @@ public extension DocumentIO {
 
     /// Whether merging `layer` alone drops nothing but transparency, which a Bitmap file shows as white.
     private static func isPlainImage(_ layer: Layer, in canvas: IntRect) -> Bool {
-        guard layer.kind == .pixels, layer.isVisible, layer.opacity == 1, layer.fillOpacity == 1, layer.blendMode == .normal,
+        guard layer.kind == .pixels, layer.isVisible, layer.opacity == 1, layer.fillOpacity == 1, layer.blendMode == .normal, layer.knockout == .none,
               layer.mask == nil, layer.vectorMask == nil, layer.style?.isEmpty != false else { return false }
         guard let bounds = layer.raster.flatMap(PSDPixelRows.bounds) else { return true }
         return canvas.intersection(bounds) == bounds

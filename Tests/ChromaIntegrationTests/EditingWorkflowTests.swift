@@ -196,6 +196,24 @@ import Testing
         #expect(flat(s).width == 200)
     }
 
+    /// A deep knockout shows the Background, which takes no part in the merge.
+    @Test func mergeDownKeepsWhatADeepKnockoutExposes() throws {
+        let s = makeSession(8, 8)
+        #expect(s.document.layers.first?.isBackgroundLayer == true)
+        for color in [RGBA(r: 1, g: 0, b: 0), RGBA(r: 0, g: 1, b: 0), RGBA(r: 0, g: 0, b: 1)] {
+            s.newLayer()
+            s.fillSelection(with: color)
+        }
+        let blue = try #require(s.document.activeLayerID)
+        s.perform("Knockout") { d in d.updateLayer(blue) { $0.fillOpacity = 0.5; $0.knockout = .deep } }
+        let before = flat(s).pixel(4, 4)
+        #expect(abs(before.x - 0.5) < 0.01 && abs(before.y - 0.5) < 0.01 && before.z > 0.99, "\(before)")
+        s.mergeDown()
+        let after = flat(s).pixel(4, 4)
+        #expect(s.document.layers.count == 3 && s.document.activeLayer?.knockout == LayerKnockout.none)
+        #expect(max(abs(after.x - before.x), abs(after.y - before.y), abs(after.z - before.z), abs(after.w - before.w)) < 0.01, "\(after)")
+    }
+
     @Test func mergeDownBakesLayerStyleOnce() {
         let s = makeSession(200, 200)
         s.newLayer()
@@ -208,10 +226,13 @@ import Testing
         var stroke = StrokeEffect(); stroke.size = 6; stroke.color = RGBA(r: 1, g: 0, b: 0); stroke.position = .outside
         style.stroke = stroke
         var shadow = DropShadowEffect(); shadow.opacity = 0.5; shadow.distance = 10; shadow.size = 4
+        // Multiply would depend on the background below the empty merge target.
+        shadow.blendMode = .normal
         style.dropShadow = shadow
         s.setLayerStyle(top, style, commit: "Layer Style")
         let before = flat(s)
         #expect(before.color(57, 100).r > 0.9, "stroke drawn outside the box")
+        #expect(s.availability.mergeDown == nil)
         s.mergeDown()
         #expect(s.document.layer(s.document.activeLayerID!)?.style == nil, "merged layer keeps no style")
         let after = flat(s)

@@ -15,7 +15,7 @@ import Testing
                                 layers: [Layer.group("Group", children: [layer])])
         try DocumentIO.writeNative(document, to: url)
         let manifest = try NativeAnnotationsTests.manifest(url)
-        #expect(manifest["features"] as? [String] == ["gradient-fills"])
+        #expect(manifest["features"] as? [String] == ["gradient-fills", "layer-effect-drawing"])
         let opened = try DocumentIO.read(from: url)
         guard case .gradientFill(let actual)? = opened.layer(layer.id)?.content else {
             Issue.record("Expected an editable gradient fill")
@@ -28,6 +28,7 @@ import Testing
         let offset = try reader.u64(), length = try reader.u64()
         let json = String(decoding: bytes[offset..<offset + length], as: UTF8.self)
         for damaged in [
+            json.replacingOccurrences(of: "layer-effect-drawing", with: "cubic-shapes"),
             json.replacingOccurrences(of: "gradient-fills", with: "cubic-shapes"),
             json.replacingOccurrences(of: #""scale":0.625"#, with: #""scale":0"#),
             json.replacingOccurrences(of: #""location":1"#, with: #""location":2"#)
@@ -191,4 +192,89 @@ func gradientFillKeepsAVectorMaskWithContourOperations(startsFilled: Bool) throw
     #expect(try read(length + 5, 4) == nil)
     #expect(try read(length + 7, 3) == nil)
     #expect(try read(8 + 26 + 3, 2) == nil)
+}
+
+@Test func gradientFillAngleWindingAndReleasedWriter() throws {
+    let fill = GradientFill(style: .angle, angle: 17, scale: 0.75)
+    var bytes = ByteReader(PSDEffects.writeGradientFill(fill))
+    let descriptor = try PSDDescriptor.readVersioned(&bytes)
+    #expect(descriptor.boolean("Rvrs") == false)
+    #expect(descriptor.boolean("chromaReflectedAngle") == nil)
+    let imported = PSDEffects.gradientFill(descriptor) { Issue.record("Unexpected loss") }
+    #expect(imported == fill)
+    let released = try #require(PSDEffects.gradientFill(descriptor, nativeWriter: true, keepsEarlierLook: true) {
+        Issue.record("Unexpected loss")
+    })
+    #expect(released.usesCoverageDrawing == nil)
+    #expect(!released.reflectedAngle)
+    for original in [fill, released] {
+        var mirrored = original
+        mirrored.reflectedAngle.toggle()
+        var reader = ByteReader(PSDEffects.writeGradientFill(mirrored))
+        let copy = try PSDDescriptor.readVersioned(&reader)
+        #expect(copy.boolean("Rvrs") == !mirrored.reflectedAngle)
+        #expect((copy.boolean("chromaReflectedAngle") == true) == !mirrored.reflectedAngle)
+        #expect(PSDEffects.gradientFill(copy, nativeWriter: true) { Issue.record("Unexpected loss") } == mirrored)
+    }
+    var releasedPlain = ByteReader(PSDEffects.writeGradientFill(released))
+    let releasedCopy = try PSDDescriptor.readVersioned(&releasedPlain)
+    #expect(releasedCopy.boolean("Rvrs") == true)
+    #expect(releasedCopy.boolean("chromaReflectedAngle") == true)
+    #expect(PSDEffects.gradientFill(releasedCopy, nativeWriter: true) { Issue.record("Unexpected loss") } == released)
+    // A released writer without Version Info stored Rvrs=true + chromaReflectedAngle=true for a mirrored Angle fill.
+    let legacyMirrored = try #require(PSDEffects.gradientFill(releasedCopy, nativeWriter: true, keepsEarlierLook: true) {
+        Issue.record("Unexpected loss")
+    })
+    #expect(legacyMirrored.usesCoverageDrawing == nil && legacyMirrored.reflectedAngle && !legacyMirrored.reverse)
+    let encoded = try JSONEncoder().encode(released)
+    let decoded = try JSONDecoder().decode(GradientFill.self, from: encoded)
+    #expect(decoded == released)
+}
+
+@Test(arguments: [false, true], [false, true])
+func earlierAngleFillExportsMatchingDirectionForOtherReaders(reflected: Bool, reverse: Bool) throws {
+    let size = IntSize(width: 24, height: 24)
+    let ramp = Gradient(stops: [
+        .init(location: 0, color: RGBA(r: 1, g: 0, b: 0)),
+        .init(location: 1, color: RGBA(r: 0, g: 0, b: 1)),
+    ])
+    var fill = GradientFill(gradient: ramp, style: .angle, angle: 0, scale: 1, reverse: reverse)
+    fill.usesCoverageDrawing = nil
+    fill.reflectedAngle = reflected
+    let original = Document(size: size, layers: [Layer(name: "Angle", content: .gradientFill(fill))])
+    let originalImage = CPUComposite(original)
+
+    // Strip Chroma's private descriptor keys to simulate another PSD reader.
+    var bytes = ByteReader(PSDEffects.writeGradientFill(fill))
+    let descriptor = try PSDDescriptor.readVersioned(&bytes)
+    let foreign = PSDDescriptor(type: descriptor.type, entries: descriptor.entries.filter {
+        $0.0 != "chromaReflectedAngle" && $0.0 != "chromaEarlierDrawing"
+    })
+    let importedForeign = try #require(PSDEffects.gradientFill(foreign) { Issue.record("Unexpected loss") })
+    #expect(importedForeign.usesCoverageDrawing == true)
+    let foreignDoc = Document(size: size, layers: [Layer(name: "Angle", content: .gradientFill(importedForeign))])
+    let foreignImage = CPUComposite(foreignDoc)
+
+    // Top-right (x=16, y=4) and bottom-right (x=16, y=20) lie on opposite sides of the 0° seam.
+    for point in [IntPoint(x: 16, y: 4), IntPoint(x: 16, y: 20), IntPoint(x: 4, y: 12)] {
+        let a = originalImage.pixel(at: point), b = foreignImage.pixel(at: point)
+        #expect(abs(a.x - b.x) < 0.08 && abs(a.z - b.z) < 0.08,
+                "reflected=\(reflected) reverse=\(reverse) at \(point): original=\(a) foreign=\(b)")
+    }
+
+    // Reopening the exported PSD in Chroma preserves the earlier fill unchanged.
+    try withIOTestDirectory { directory in
+        let url = directory.appendingPathComponent("old-angle.psd")
+        try DocumentIO.writePSD(original, flattened: PixelBuffer(size: size), to: url)
+        let reopened = try DocumentIO.read(from: url)
+        guard case .gradientFill(let roundTripped)? = reopened.layers.first?.content else {
+            Issue.record("Expected editable gradient fill")
+            return
+        }
+        #expect(roundTripped == fill)
+        let reopenedImage = CPUComposite(reopened)
+        for point in [IntPoint(x: 16, y: 4), IntPoint(x: 16, y: 20), IntPoint(x: 4, y: 12)] {
+            #expect(reopenedImage.pixel(at: point) == originalImage.pixel(at: point))
+        }
+    }
 }

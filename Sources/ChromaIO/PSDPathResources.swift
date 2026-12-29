@@ -98,28 +98,68 @@ enum PSDPathResources {
 
     /// The editable path of a layer's vector mask. An inverted mask, or records Chroma doesn't define,
     /// leave the file's cached coverage in use.
-    static func vectorMask(_ body: inout ByteReader, size: IntSize) throws -> VectorMask? {
+    static func vectorMask(_ body: inout ByteReader, size: IntSize, explicitInitialFill: Bool = false,
+                           onRecovery: () -> Void = {}, onLoss: () -> Void = {}) throws -> VectorMask? {
         guard try body.u32() == 3 else { return nil }
         let flags = try body.u32()
-        guard flags & ~6 == 0, body.remaining.isMultiple(of: recordBytes) else { return nil }
-        var check = body
+        guard flags & ~6 == 0 else { return nil }
+        // The block length may include alignment to four bytes. Never pass a partial
+        // record to the path decoder, and protect unfamiliar tails on readable paths.
+        let remainder = body.remaining % recordBytes
+        var records = try body.section(body.remaining - remainder)
+        if remainder > 0 {
+            onRecovery()
+            let tail = try body.bytes(remainder)
+            if remainder != 2 || records.remaining.isMultiple(of: 4) || tail.contains(where: { $0 != 0 }) { onLoss() }
+        }
+        var check = records
         var started = false
+        var initialFill: Bool?
+        var leadingContinuation = false
         while check.remaining > 0 {
             var record = try check.section(recordBytes)
             switch try record.u16() {
             case 0, 3:
                 let count = try record.u16()
-                guard count > 0, (-1...3).contains(try record.i16()), (1...2).contains(try record.u16()) else { return nil }
+                let operation = try record.i16()
+                guard count > 0, (-1...3).contains(operation), (1...2).contains(try record.u16()) else { return nil }
+                if !started { leadingContinuation = operation == -1 }
                 started = true
                 try check.skip(count * recordBytes)
             case 6: break
             case 8:
-                guard try record.u16() <= 1 else { return nil }
-            default: return nil
+                let flag = try record.u16()
+                guard flag <= 1 else { return nil }
+                initialFill = flag == 1
+            case 1, 2, 4, 5: return nil // Detached knot.
+            default:
+                guard started else { return nil }
+                onRecovery()
+                onLoss() // A future standalone record follows a complete contour.
             }
         }
-        guard started else { return nil }
-        var path = try read(&body, name: "Vector Mask", size: size)
+        var path = try read(&records, name: "Vector Mask", size: size)
+        if !started {
+            // With no contours, even a zero fill is significant. Missing selector 8
+            // leaves coverage unknown, so keep the existing fallback for that case.
+            guard let initialFill else { return nil }
+            path.initialFill = initialFill
+            if !explicitInitialFill { onRecovery() }
+        }
+        // Selector 8 describes the empty mask. Once drawn, the first component
+        // establishes coverage. A leading Subtract cuts a hole, Intersect keeps
+        // its interior, and Combine and Exclude both start on an empty plane.
+        let nativePlane = explicitInitialFill && remainder == 0
+        if !nativePlane && leadingContinuation && path.startsFilled {
+            onLoss() // There is no preceding operation to continue.
+        }
+        if !nativePlane, let first = path.subpaths.first?.operation {
+            let full = first == .subtract || first == .intersect
+            if path.startsFilled != full {
+                path.initialFill = full
+                onLoss() // Rewriting changes the empty mask's original fill flag.
+            }
+        }
         // A fixed-point rounding error at an integer edge can change the enclosing
         // pixel bounds and shift a layer-aligned gradient across the entire mask.
         func snap(_ point: CGPoint) -> CGPoint {
@@ -129,22 +169,46 @@ enum PSDPathResources {
             }
             return CGPoint(x: coordinate(point.x, extent: size.width), y: coordinate(point.y, extent: size.height))
         }
+        mapPoints(in: &path, snap)
+        return VectorMask(path: path, isEnabled: flags & 4 == 0, isLinked: flags & 2 == 0)
+    }
+
+    /// Aligned shapes round the origin and size of the path independently. The vertices
+    /// and handles keep their relative positions within that frame.
+    static func alignedShape(_ vector: VectorMask) -> VectorMask {
+        let frame = vector.drawing.boundingBoxOfPath
+        guard !frame.isEmpty, frame.width.rounded() > 0, frame.height.rounded() > 0 else { return vector }
+        let origin = CGPoint(x: frame.minX.rounded(), y: frame.minY.rounded())
+        let size = CGSize(width: frame.width.rounded(), height: frame.height.rounded())
+        guard origin != frame.origin || size != frame.size else { return vector }
+        // Divide first so the far edge lands exactly on the pixel boundary. Even one
+        // extra ULP can change a layer-aligned gradient's enclosing rectangle.
+        func align(_ point: CGPoint) -> CGPoint {
+            CGPoint(x: origin.x + (point.x - frame.minX) / frame.width * size.width,
+                    y: origin.y + (point.y - frame.minY) / frame.height * size.height)
+        }
+        var path = vector.path
+        mapPoints(in: &path, align)
+        return vector.replacingOutline(with: path) ?? vector
+    }
+
+    private static func mapPoints(in path: inout VectorPath, _ map: (CGPoint) -> CGPoint) {
         for i in path.subpaths.indices {
             for j in path.subpaths[i].anchors.indices {
                 var anchor = path.subpaths[i].anchors[j]
-                anchor.point = snap(anchor.point)
-                anchor.inHandle = snap(anchor.inHandle)
-                anchor.outHandle = snap(anchor.outHandle)
+                anchor.point = map(anchor.point)
+                anchor.inHandle = map(anchor.inHandle)
+                anchor.outHandle = map(anchor.outHandle)
                 path.subpaths[i].anchors[j] = anchor
             }
         }
-        return VectorMask(path: path, isEnabled: flags & 4 == 0, isLinked: flags & 2 == 0)
     }
 
     static func writeVectorMask(_ mask: VectorMask, size: IntSize, allowingProjectedOutline: Bool = false) throws -> Data? {
         // As on read, every contour needs at least one anchor.
         guard let path = mask.affinePath ?? (allowingProjectedOutline ? mask.outline : nil),
-              !path.subpaths.isEmpty, path.subpaths.allSatisfy({ !$0.anchors.isEmpty }) else { return nil }
+              !path.subpaths.isEmpty || path.initialFill != nil,
+              path.subpaths.allSatisfy({ !$0.anchors.isEmpty }) else { return nil }
         var data = Data()
         data.appendBE(UInt32(3))
         let flags: UInt32 = (mask.isLinked ? 0 : 2) | (mask.isEnabled ? 0 : 4)

@@ -152,6 +152,20 @@ import Testing
         #expect(vector.density == 0.25 && abs(vector.feather - 18) < 1e-6)
     }
 
+    @Test func firstContourReplacesEmptyMaskFill() throws {
+        let (_, layer) = try curvedFixture()
+        let contour = try #require(layer.vectorMask?.path.subpaths.first)
+        for fill: Bool? in [nil, false, true] {
+            var path = VectorPath(name: "Clip")
+            path.initialFill = fill
+            let mask = try #require(VectorMask(path: path))
+            path.subpaths.append(contour)
+            let drawn = try #require(mask.replacingOutline(with: path))
+            #expect(drawn.path.initialFill == nil)
+            #expect(!drawn.isInverted)
+        }
+    }
+
     @Test func anotherOutlineKeepsDensityAndFeather() throws {
         let (_, layer) = try curvedFixture()
         var mask = try #require(layer.vectorMask)
@@ -213,6 +227,28 @@ import Testing
             let nearest = segments.map { distance(sample, to: $0, $1) }.min() ?? .infinity
             #expect(nearest < 0.02, "Projected curve at \(sample)")
         }
+    }
+
+    @MainActor @Test func anIndependentClipCanBePickedBeyondItsBasePixels() throws {
+        let (document, paint) = try fixture()
+        var base = Layer.pixels("Empty")
+        base.vectorMask = paint.vectorMask
+        base.transparencyShapesLayer = false
+        base.blendsClippedLayersAsGroup = false
+        base.mask = LayerMask(size: document.size)
+        base.mask?.buffer[4, 4] = 0
+        var clip = Layer.pixels("Clip", buffer: PixelBuffer(width: 6, height: 4, fill: .white), at: IntPoint(x: 1, y: 3))
+        clip.isClippingMask = true
+        func target(_ x: Int) -> LayerID? {
+            MoveTargeting.target(in: [base, clip], at: IntPoint(x: x, y: 4), mode: .layer, documentBounds: document.bounds)?.id
+        }
+        #expect(target(1) == nil)
+        #expect(target(4) == nil)
+        #expect(target(3) == clip.id)
+        let group = Layer.group("Group", children: [base, clip])
+        #expect(MoveTargeting.contentBounds(of: group, documentBounds: document.bounds) == CGRect(x: 2, y: 3, width: 5, height: 4))
+        base.blendsClippedLayersAsGroup = true
+        #expect(target(3) == nil)
     }
 
     @MainActor @Test func hitTestUsesBothMasksAndSelectPixelsUsesRawAlpha() throws {

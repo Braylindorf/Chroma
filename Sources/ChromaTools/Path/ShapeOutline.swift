@@ -78,7 +78,7 @@ final class ShapeOutlineEditor {
     private struct Edit {
         let outline: ShapeOutline
         let original: LayerContent
-        let revision: Int
+        var revision: Int
         var draft: VectorPath
         /// The shape whose pixels the layer holds.
         var shown: ShapeContent
@@ -125,6 +125,10 @@ final class ShapeOutlineEditor {
                     shown: outline.shape, dirty: Self.bounds(layer))
         release = nil
         context = ctx
+    }
+
+    func groupDisclosureDidChange(from previous: Int, to revision: Int) {
+        if edit?.revision == previous { edit?.revision = revision }
     }
 
     /// Shows the edit's pixels when they are ready.
@@ -239,7 +243,8 @@ final class ShapeOutlineEditor {
             put(shape, raster, edit, ctx)
         }
         // The preview can have drawn it, so look at what the layer holds.
-        if Self.drawn(ctx.document.layer(edit.outline.layer)?.content)?.surface.tiles.isEmpty == true, Self.isTooLarge(shape) {
+        if Self.drawn(ctx.document.layer(edit.outline.layer)?.content)?.surface.tiles.isEmpty == true,
+           ShapeRenderer.isTooLarge(shape, colorSpace: ctx.document.colorSpace) {
             return refuse(ctx)
         }
         self.edit = nil
@@ -252,13 +257,16 @@ final class ShapeOutlineEditor {
         return false
     }
 
-    /// Puts back the layer the edit began with.
+    /// Puts back the layer the edit began with, or as the current step has it when that changed during the edit: a step
+    /// recorded meanwhile holds the outline on show.
     func cancel(_ ctx: any ToolContext) {
         stopPreview()
         guard let edit else { return }
         defer { self.edit = nil }
         guard edit.shown != edit.outline.shape, holdsEdit(edit, ctx) else { return }
-        ctx.document.updateLayer(edit.outline.layer) { $0.content = edit.original }
+        let content = edit.revision == ctx.structureRevision ? edit.original
+            : ctx.committedDocument.layer(edit.outline.layer)?.content ?? edit.original
+        ctx.document.updateLayer(edit.outline.layer) { $0.content = content }
         if let dirty = edit.dirty { ctx.invalidate(dirty) }
     }
 
@@ -282,7 +290,10 @@ final class ShapeOutlineEditor {
         let shape = ctx.options.vector.styledShape(.cubicPath(outline), rect: .zero, document: ctx.document,
                                                    foreground: ctx.foregroundColor)
         let raster = path.hasSegments ? Self.render(shape, format: ctx.document.pixelFormat, ctx) : ctx.document.makeRaster()
-        if raster.surface.tiles.isEmpty, Self.isTooLarge(shape) { ctx.showMessage(Self.unsupported); return nil }
+        if raster.surface.tiles.isEmpty, ShapeRenderer.isTooLarge(shape, colorSpace: ctx.document.colorSpace) {
+            ctx.showMessage(Self.unsupported)
+            return nil
+        }
         let layer = PathOps.insertShape(shape, raster, in: &ctx.document)
         ctx.document.activePathID = nil
         if let bounds = Self.bounds(layer) { ctx.invalidate(bounds) }
@@ -308,10 +319,5 @@ final class ShapeOutlineEditor {
     private static func render(_ shape: ShapeContent, format: PixelFormat, retaining original: LayerContent? = nil,
                                _ ctx: any ToolContext) -> RasterContent {
         ShapeRenderer.render(shape, colorSpace: ctx.document.colorSpace, format: format, retaining: drawn(original))
-    }
-
-    /// Whether the shape draws nothing because its pixels would not fit a layer.
-    private static func isTooLarge(_ shape: ShapeContent) -> Bool {
-        ShapeRenderer.inkBounds(of: shape).map { max($0.width, $0.height) > ShapeContent.maxFrameSide } ?? false
     }
 }

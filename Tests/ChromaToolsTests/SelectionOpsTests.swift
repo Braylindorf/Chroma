@@ -91,6 +91,19 @@ import Testing
         #expect(SelectionOps.grow(seed, image: image, tolerance: 12).mask.data.allSatisfy { $0 == 255 })
     }
 
+    @Test func emptyVectorMaskSelectionFollowsInitialFillEvenWhenDisabled() throws {
+        for fill: Bool? in [nil, true, false] {
+            var path = VectorPath(name: "Clip")
+            path.initialFill = fill
+            var mask = try #require(VectorMask(path: path, isEnabled: false))
+            let selection = try SelectionOps.fromVectorMask(mask, canvas: size)
+            #expect(selection.mask[0, 0] == (fill == false ? 0 : 255))
+            mask.adjustments = MaskAdjustments(density: 0.5)
+            let partial = try SelectionOps.fromVectorMask(mask, canvas: size)
+            #expect(partial.mask[0, 0] == (fill == false ? 128 : 255))
+        }
+    }
+
     @Test func fromAlphaMaskAndSmoothingUseDocumentCoordinates() {
         let halfRed = RGBA(r: 1, g: 0, b: 0, a: 0.5)
         let raster = RasterContent(buffer: PixelBuffer(width: 3, height: 2, fill: halfRed), at: IntPoint(x: -1, y: 4))

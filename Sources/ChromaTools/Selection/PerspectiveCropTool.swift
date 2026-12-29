@@ -1,8 +1,6 @@
 import ChromaCore
 import CoreGraphics
-import Dispatch
 import Foundation
-import Synchronization
 
 struct PerspectiveCropError: LocalizedError {
     let reason: String
@@ -21,8 +19,8 @@ final class PerspectiveCropTool: Tool {
     private var corners: [CGPoint] = []
     private var canvas = IntSize.zero
     private var drag: Drag?
+    private typealias PerspectiveCropJob = CropJob<(Document, String?), ImageMapping>
     private var job: PerspectiveCropJob?
-    private var checkpoint: SelectionCheckpoint?
 
     var hasPendingState: Bool { !corners.isEmpty || drag != nil || job != nil }
     func cursor(_ ctx: any ToolContext) -> ToolCursor { .crosshair }
@@ -120,7 +118,6 @@ final class PerspectiveCropTool: Tool {
     func cancelPending(_ ctx: any ToolContext) {
         job?.cancel()
         job = nil
-        checkpoint = nil
         resetFrame()
         ctx.invalidateOverlay()
     }
@@ -146,8 +143,7 @@ final class PerspectiveCropTool: Tool {
         if document.bounds.area <= 65_536 && geometry.size.area <= 65_536 && document.allLayers.count < 12 {
             complete(Result { try operation { true } }, mapping: mapping, ctx)
         } else {
-            checkpoint = SelectionCheckpoint(ctx)
-            job = PerspectiveCropJob(mapping: mapping, operation: operation) { [weak self, weak ctx] job in
+            job = PerspectiveCropJob(in: ctx, mapping: mapping, operation: operation) { [weak self, weak ctx] job in
                 guard let self, let ctx else { return }
                 self.publish(job, ctx)
             }
@@ -157,8 +153,7 @@ final class PerspectiveCropTool: Tool {
     private func publish(_ job: PerspectiveCropJob, _ ctx: any ToolContext) {
         guard self.job === job else { return }
         self.job = nil
-        defer { checkpoint = nil }
-        guard checkpoint == SelectionCheckpoint(ctx), let result = job.result else {
+        guard let result = job.result(in: ctx) else {
             resetFrame()
             ctx.invalidateOverlay()
             return
@@ -166,7 +161,7 @@ final class PerspectiveCropTool: Tool {
         complete(result, mapping: job.mapping, ctx)
     }
 
-    private func complete(_ result: Result<PerspectiveCropJob.Output, Error>, mapping: ImageMapping, _ ctx: any ToolContext) {
+    private func complete(_ result: PerspectiveCropJob.Delivery, mapping: ImageMapping, _ ctx: any ToolContext) {
         defer { ctx.invalidateOverlay() }
         switch result {
         case .success(let (document, notice)):
@@ -226,27 +221,4 @@ final class PerspectiveCropTool: Tool {
         canvas = .zero
         drag = nil
     }
-}
-
-private final class PerspectiveCropJob: Sendable {
-    typealias Output = (Document, String?)
-    typealias Operation = @Sendable (() -> Bool) throws -> Output
-    private static let queue = DispatchQueue(label: "Chroma perspective crop", qos: .userInitiated)
-    private let group = DispatchGroup()
-    private let storage = Mutex<Result<Output, Error>?>(nil)
-    private let cancelled = Atomic(false)
-    let mapping: ImageMapping
-
-    init(mapping: ImageMapping, operation: @escaping Operation, notify: @escaping @MainActor @Sendable (PerspectiveCropJob) -> Void) {
-        self.mapping = mapping
-        Self.queue.async(group: group) { [self] in
-            let result = Result { try operation { !self.cancelled.load(ordering: .relaxed) } }
-            storage.withLock { $0 = result }
-        }
-        group.notify(queue: .main) { [self] in MainActor.assumeIsolated { notify(self) } }
-    }
-
-    var result: Result<Output, Error>? { storage.withLock { $0 } }
-    func cancel() { cancelled.store(true, ordering: .relaxed) }
-    func wait() { group.wait() }
 }

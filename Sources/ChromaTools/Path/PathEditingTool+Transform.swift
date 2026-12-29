@@ -28,7 +28,14 @@ extension PathEditingTool: TransformHost {
 
     func turnReason(_ ctx: any ToolContext) -> String? { nil }
 
-    private func isCurrent(_ transform: PathTransform, _ ctx: any ToolContext) -> Bool {
+    func groupDisclosureDidChange(from previous: Int, to revision: Int, update: (inout Document) -> Void) {
+        guard let transform, transform.revision == previous else { return }
+        transform.revision = revision
+        shapes.groupDisclosureDidChange(from: previous, to: revision)
+        masks.groupDisclosureDidChange(from: previous, to: revision)
+    }
+
+    func isCurrent(_ transform: PathTransform, _ ctx: any ToolContext) -> Bool {
         guard transform.revision == ctx.structureRevision else { return false }
         switch transform.target {
         case .path: return ctx.document.path(transform.original.id) != nil
@@ -36,6 +43,8 @@ extension PathEditingTool: TransformHost {
         case .mask(let layer): return ctx.document.layer(layer)?.vectorMask != nil
         }
     }
+
+    func hasStaleState(_ ctx: any ToolContext) -> Bool { transform.map { !isCurrent($0, ctx) } ?? false }
 
     func discardIfStale(_ ctx: any ToolContext) {
         guard let transform, !isCurrent(transform, ctx) else { return }

@@ -139,7 +139,11 @@ public struct GradientOverlayEffect: Codable, Sendable, Equatable {
     public var opacity: Float = 1
     public var gradient = Gradient.blackWhite
     public var reverse = false
-    public var style: GradientStyle = .linear
+    public var style: GradientStyle = .linear {
+        didSet { if style != .linear { usesPixelLine = nil } }
+    }
+    /// Match the pixel endpoints of a linear gradient imported from PSD.
+    package var usesPixelLine: Bool?
     public var alignWithLayer = true
     public var angle: Double = 90
     /// 0.1…1.5 ("Scale" 10…150 %).
@@ -215,6 +219,9 @@ public struct StrokeEffect: Codable, Sendable, Equatable {
 
 /// All effects on one layer. A nil effect is absent; a present one can be toggled with `isEnabled`.
 public struct LayerStyle: Codable, Sendable, Equatable {
+    /// Missing in documents that use binary silhouettes and Gaussian effect masks.
+    package var usesCoverageDrawing: Bool? = true
+
     /// Master switch (eye next to "Effects" in the Layers panel).
     public var isEnabled = true
     public var dropShadow: DropShadowEffect?
@@ -241,6 +248,65 @@ public struct LayerStyle: Codable, Sendable, Equatable {
         return dropShadow?.isEnabled == true || innerShadow?.isEnabled == true || outerGlow?.isEnabled == true
             || innerGlow?.isEnabled == true || bevelEmboss?.isEnabled == true || satin?.isEnabled == true
             || colorOverlay?.isEnabled == true || gradientOverlay?.isEnabled == true || stroke?.isEnabled == true || patternOverlay?.isEnabled == true
+    }
+
+    /// Whether the bevel is drawn. Stroke Emboss shapes the stroke and has nothing to shape without one.
+    package var drawsBevel: Bool {
+        guard isEnabled, let bevelEmboss, bevelEmboss.isEnabled else { return false }
+        return bevelEmboss.style != .strokeEmboss || stroke?.isEnabled == true
+    }
+    package var drawsPattern: Bool { isEnabled && patternOverlay?.isEnabled == true && patternOverlay?.isValid == true }
+    /// Whether the renderers draw any effect. It decides whether the layer is composited with its effects, which apply Fill
+    /// to the content alone and keep a group and its knockout apart from what is below, or as if it had none.
+    package var drawsEffects: Bool {
+        guard isEnabled else { return false }
+        return dropShadow?.isEnabled == true || innerShadow?.isEnabled == true || outerGlow?.isEnabled == true
+            || innerGlow?.isEnabled == true || satin?.isEnabled == true || colorOverlay?.isEnabled == true
+            || gradientOverlay?.isEnabled == true || stroke?.isEnabled == true || drawsBevel || drawsPattern
+    }
+
+    /// Whether an effect is drawn that a layer can blend together with its content. Inner Shadow, Bevel & Emboss and Stroke
+    /// always lie on top.
+    package var drawsInteriorEffects: Bool {
+        isEnabled && (drawsPattern || gradientOverlay?.isEnabled == true || colorOverlay?.isEnabled == true || satin?.isEnabled == true
+            || innerGlow?.isEnabled == true)
+    }
+
+    /// Whether an effect is drawn whose look depends on how opaque the layer's shape is, and not only on where the shape is.
+    package var followsShapeOpacity: Bool {
+        func shows(_ isOn: Bool?, _ opacity: Float?) -> Bool { isOn == true && (opacity ?? 0) > 0 }
+        return isEnabled && (shows(dropShadow?.isEnabled, dropShadow?.opacity) || shows(innerShadow?.isEnabled, innerShadow?.opacity)
+            || shows(outerGlow?.isEnabled, outerGlow?.opacity) || shows(innerGlow?.isEnabled, innerGlow?.opacity)
+            || shows(satin?.isEnabled, satin?.opacity) || shows(stroke?.isEnabled, stroke?.opacity)
+            || shows(drawsBevel, bevelEmboss.map { max($0.highlightOpacity, $0.shadowOpacity) }))
+    }
+
+    /// Whether an effect inside the layer's shape has a blend mode, so that it looks different on a faded content.
+    package var blendsInside: Bool {
+        guard isEnabled else { return false }
+        func blends(_ isOn: Bool?, _ modes: BlendMode?...) -> Bool { isOn == true && modes.contains { $0 != nil && $0 != .normal } }
+        return blends(patternOverlay?.isEnabled, patternOverlay?.blendMode) || blends(gradientOverlay?.isEnabled, gradientOverlay?.blendMode)
+            || blends(colorOverlay?.isEnabled, colorOverlay?.blendMode) || blends(satin?.isEnabled, satin?.blendMode)
+            || blends(innerGlow?.isEnabled, innerGlow?.blendMode) || blends(innerShadow?.isEnabled, innerShadow?.blendMode)
+            || blends(drawsBevel, bevelEmboss?.highlightMode, bevelEmboss?.shadowMode) || blends(stroke?.isEnabled, stroke?.blendMode)
+    }
+
+    /// Whether an enabled effect uses one of the eight blend modes whose opacity scales the source color inside the blend.
+    package var scalesEffectOpacity: Bool {
+        guard isEnabled else { return false }
+        func scales(_ isOn: Bool?, _ modes: BlendMode?...) -> Bool {
+            isOn == true && modes.contains { $0?.scalesEffectOpacity == true }
+        }
+        return scales(dropShadow?.isEnabled, dropShadow?.blendMode)
+            || scales(innerShadow?.isEnabled, innerShadow?.blendMode)
+            || scales(outerGlow?.isEnabled, outerGlow?.blendMode)
+            || scales(innerGlow?.isEnabled, innerGlow?.blendMode)
+            || scales(satin?.isEnabled, satin?.blendMode)
+            || scales(colorOverlay?.isEnabled, colorOverlay?.blendMode)
+            || scales(gradientOverlay?.isEnabled, gradientOverlay?.blendMode)
+            || scales(drawsPattern, patternOverlay?.blendMode)
+            || scales(drawsBevel, bevelEmboss?.highlightMode, bevelEmboss?.shadowMode)
+            || scales(stroke?.isEnabled, stroke?.blendMode)
     }
 
     package func mappingColors(_ color: (RGBA) throws -> RGBA) rethrows -> LayerStyle {

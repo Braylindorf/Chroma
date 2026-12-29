@@ -50,6 +50,9 @@ enum RasterIO {
             return try Exact16PNG.read(data) ?? Exact16TIFF.read(data, page: page)
         } catch let damage as Exact16TIFF.DamagedBlock {
             throw damage.reason
+        } catch is CancellationError {
+            // A cancelled row read must not restart as a full ImageIO decode.
+            throw CancellationError()
         } catch {
             return nil
         }
@@ -354,6 +357,20 @@ enum RasterIO {
         guard bytes <= maximumRasterBytes else { throw IOError.tooLarge }
     }
 
+    /// Keep the deep source's pixel budget for native floating-point and coded HDR images.
+    /// Their Float32 tiles use 16 bytes per pixel. Count padded edges and keep the ordinary
+    /// limit for bitmap contexts and lower-depth images promoted for Place.
+    /// Returns whether the ordinary one-buffer limit would be exceeded.
+    @discardableResult
+    static func checkFloatImport(_ size: IntSize) throws -> Bool {
+        guard !size.isEmpty else { throw IOError.corrupt("invalid raster dimensions") }
+        let columns = (size.width - 1) / Tile.size + 1, rows = (size.height - 1) / Tile.size + 1
+        let limit = min(maximumRasterBytes, FileIO.maximumRasterBytes)
+        let tileBytes = Tile.size * Tile.size * PixelFormat.rgba32f.bytesPerPixel
+        guard columns <= 2 * limit / tileBytes / rows else { throw IOError.tooLarge }
+        return columns * rows * tileBytes > limit
+    }
+
     /// Estimate from metadata before decoding. The tile decoder checks the actual format, including promotions for Place.
     static func checkSize(width: Int, height: Int, depth: Int?) throws {
         let format = depth.map { $0 <= 8 } == true ? ChromaCore.PixelFormat.rgba8 : .rgba16f
@@ -429,7 +446,7 @@ enum RasterIO {
         let type = try destinationType(format)
         let source = try ScaledExportBands.source(BufferCompositeSource(buffer), scale: options.scale)
         let mode: ColorMode = profile.graySpace != nil ? .grayscale : .rgb
-        let layout = RasterExportLayout(format: format, profile: profile, options: options, documentMode: mode)
+        let layout = try RasterExportLayout(format: format, profile: profile, options: options, documentMode: mode)
         let provider = try ExportRasterProvider(source, layout: layout)
         guard let image = layout.image(size: source.size, provider: provider.makeProvider(sequential: format == .png || format == .jpeg)),
               let data = CFDataCreateMutable(nil, 0),
@@ -461,7 +478,7 @@ enum RasterIO {
                                      xmpPacket: PhotoMetadataIO.export(photoMetadata, options: options)?.xmpPacket, to: url)
         }
 
-        let layout = RasterExportLayout(format: format, profile: profile, options: options,
+        let layout = try RasterExportLayout(format: format, profile: profile, options: options,
                                         documentMode: documentMode, bitDepth: bitDepth)
         let embedded = options.embedColorProfile ? layout.exportProfile.bytes : nil
         if format == .tiff {
@@ -566,7 +583,7 @@ extension ExportFormat {
         case .webp: .webP
         case .gif: .gif
         case .bmp: .bmp
-        case .psd, .chroma, .exr, .hdr: nil
+        case .psd, .psb, .chroma, .exr, .hdr: nil
         }
     }
 

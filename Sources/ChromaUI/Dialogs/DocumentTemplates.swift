@@ -293,23 +293,12 @@ enum BuiltInTemplates {
 final class DocumentTemplates {
     static let shared = DocumentTemplates()
     private(set) var saved: [DocumentTemplate]
-    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let storage: PresetStorage<DocumentTemplate>
     static let key = "chroma.documentTemplates"
 
     init(defaults: UserDefaults = .standard) {
-        self.defaults = defaults
-        saved = Self.decode(defaults.data(forKey: Self.key))
-    }
-
-    /// Decodes a saved list, skipping (not losing the whole list over) any entry that can't be read.
-    static func decode(_ data: Data?) -> [DocumentTemplate] {
-        guard let data, let items = try? JSONDecoder().decode([LossyTemplate].self, from: data) else { return [] }
-        return items.compactMap(\.template)
-    }
-
-    private struct LossyTemplate: Decodable {
-        let template: DocumentTemplate?
-        init(from decoder: Decoder) throws { template = try? DocumentTemplate(from: decoder) }
+        storage = PresetStorage(Self.key, defaults: defaults)
+        saved = storage.load() ?? []
     }
 
     @discardableResult
@@ -319,27 +308,23 @@ final class DocumentTemplates {
         t.created = Date()
         t.name = Self.cleanName(t.name, fallback: t.sizeSummary)
         saved.insert(t, at: 0)
-        save()
+        storage.save(saved)
         return t
     }
 
     func rename(_ id: UUID, to name: String) {
         guard let i = saved.firstIndex(where: { $0.id == id }) else { return }
         saved[i].name = Self.cleanName(name, fallback: saved[i].name)
-        save()
+        storage.save(saved)
     }
 
     func remove(_ id: UUID) {
         saved.removeAll { $0.id == id }
-        save()
+        storage.save(saved)
     }
 
     private static func cleanName(_ name: String, fallback: String) -> String {
         let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return n.isEmpty ? fallback : String(n.prefix(80))
-    }
-
-    private func save() {
-        if let data = try? JSONEncoder().encode(saved) { defaults.set(data, forKey: Self.key) }
     }
 }

@@ -186,13 +186,6 @@ import Testing
         }
     }
 
-    private func sameGeneratedLabProfile(_ first: Data, _ second: Data) throws -> Bool {
-        guard try ICCProfile(bytes: first).colorModel == .lab,
-              try ICCProfile(bytes: second).colorModel == .lab else { return false }
-        // Generic Lab is generated at export time. Only the ICC creation date can differ.
-        return first.prefix(24) == second.prefix(24) && first.dropFirst(36) == second.dropFirst(36)
-    }
-
     @Test func generatedLabProfileIgnoresOnlyCreationTime() throws {
         let lab = try #require(CGColorSpace(name: CGColorSpace.genericLab)?.copyICCData() as Data?)
         try #require(lab.count >= 132)
@@ -212,7 +205,7 @@ import Testing
             let document = try DocumentIO.read(from: original)
             let pixels = try #require(document.activeLayer?.raster).read(documentRect: document.bounds)
             let url = directory.appendingPathComponent("output.\(ext)")
-            let format: ExportFormat = ext == "chroma" ? .chroma : .psd
+            let format = try #require(ExportFormat(rawValue: ext))
             for (policy, location) in [(ExportMetadata.none, true), (.copyrightAndContact, true), (.all, false), (.all, true)] {
                 var options = ExportOptions()
                 options.metadata = policy

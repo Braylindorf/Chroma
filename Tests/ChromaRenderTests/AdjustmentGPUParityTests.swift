@@ -7,7 +7,17 @@ import Testing
 @Suite struct AdjustmentGPUParityTests {
     @Test(arguments: PixelFormat.allCases)
     func hueRangesMatchCPUAcrossRasterFormats(format: PixelFormat) throws {
-        let adjustment = try rangedHue()
+        let result = try expectCPU(rangedHue(), format)
+        #expect(result.pixel(atDocument: .zero) == SIMD4(0, 1, 0, 1))
+    }
+
+    @Test(arguments: PixelFormat.allCases)
+    func changedFormulasMatchCPUAcrossRasterFormats(format: PixelFormat) throws {
+        for adjustment in try hueVariants() + toneCurves + inkVariants { _ = try expectCPU(adjustment, format) }
+    }
+
+    /// Applies an adjustment to two ramps and compares every pixel with the CPU.
+    private func expectCPU(_ adjustment: Adjustment, _ format: PixelFormat) throws -> RasterContent {
         var pixels = PixelBuffer(width: 256, height: 2)
         for x in 0..<pixels.width {
             let t = Float(x) / 255
@@ -17,7 +27,6 @@ import Testing
         let before = RasterContent(buffer: pixels, format: format)
         var after = before
         try FilterEngine().applyAdjustment(adjustment, to: &after, canvas: pixels.size, selection: nil)
-        #expect(after.pixel(atDocument: .zero) == SIMD4(0, 1, 0, 1))
         for y in 0..<pixels.height {
             for x in 0..<pixels.width {
                 let point = IntPoint(x: x, y: y)
@@ -38,6 +47,7 @@ import Testing
                 }
             }
         }
+        return after
     }
 
     @Test(arguments: [Float(0), 89, 147, 274, 358])
@@ -160,7 +170,7 @@ import Testing
         }
         let source = try context.makeTexture(pixels)
         let out = try context.makeTexture(width: pixels.width, height: pixels.height)
-        let variants = AdjustmentKind.allCases.map(\.defaultValue) + configuredAdjustments() + [try rangedHue()]
+        let variants = AdjustmentKind.allCases.map(\.defaultValue) + configuredAdjustments() + toneCurves + inkVariants + (try hueVariants())
         for adjustment in variants {
             var expected = pixels
             AdjustmentMath.apply(adjustment, to: &expected)
@@ -238,7 +248,7 @@ import Testing
         let extraIdentities: [Adjustment] = [.photoFilter(neutralPhoto), .brightnessContrast(neutralLegacy)]
         let identities = identityKinds.map(\.defaultValue) + extraIdentities
         let variants = AdjustmentKind.allCases.map(\.defaultValue) + configuredAdjustments() + extraIdentities
-            + [try rangedHue(), .exposure(extremeExposure)]
+            + [.exposure(extremeExposure)] + toneCurves + inkVariants + (try hueVariants())
         for adjustment in variants {
             let identity = identities.contains(adjustment)
             let layer = Layer(name: "Adjustment", content: .adjustment(adjustment))
@@ -258,7 +268,9 @@ import Testing
                     for channel in 0..<3 {
                         #expect(actual[channel].isFinite && reference[channel].isFinite)
                         // Normalized hue and curve arithmetic can differ by a few ulps between CPU and Metal.
-                        let tolerance = max(abs(reference[channel]) * 3e-5, 3e-6)
+                        // Metal flushes subnormal numbers, which a channel becomes when it is divided by a peak near the Float32 limit.
+                        let flushed = max(source.x, source.y, source.z) / source.w * Float.leastNormalMagnitude
+                        let tolerance = max(abs(reference[channel]) * 3e-5, 3e-6, flushed.isFinite ? flushed : 0)
                         #expect(abs(actual[channel] - reference[channel]) <= tolerance,
                                 "\(backend) \(adjustment.kind) on \(source): CPU \(reference), GPU \(actual)")
                     }
@@ -330,6 +342,50 @@ import Testing
                             from: MTLRegionMake2D(0, 0, document.size.width, document.size.height), mipmapLevel: 0)
         }
         return result
+    }
+
+    /// Both formulas of an adjustment.
+    private func formulas(_ adjustments: [Adjustment]) -> [Adjustment] {
+        adjustments + adjustments.map { adjustment in
+            var earlier = adjustment
+            earlier.usesEarlierFormula = true
+            return earlier
+        }
+    }
+
+    private var toneCurves: [Adjustment] {
+        formulas([(-40, -45), (-150, 100), (150, -50), (150, 100), (23, 70)].map {
+            .brightnessContrast(.init(brightness: $0.0, contrast: $0.1))
+        })
+    }
+
+    /// Selective Color with Black next to other inks, relative and absolute.
+    private var inkVariants: [Adjustment] {
+        var params = SelectiveColorParams()
+        params.ranges = [.reds: SIMD4(-60, 40, 100, 55), .blacks: SIMD4(30, -100, -20, -45), .neutrals: SIMD4(25, -35, 10, 70)]
+        var absolute = params
+        absolute.absolute = true
+        return formulas([.selectiveColor(params), .selectiveColor(absolute)])
+    }
+
+    /// Every shader path of Hue/Saturation: Master alone or with ranges, lightness alone or with other shifts, both formulas.
+    private func hueVariants() throws -> [Adjustment] {
+        guard case .hueSaturation(let ranged) = try rangedHue() else { return [] }
+        var master = HueSaturationParams()
+        master.lightness = -35
+        var lighter = master, mixed = ranged, light = HueSaturationParams()
+        (lighter.lightness, lighter.hue, lighter.saturation) = (62, -100, 40)
+        (mixed.lightness, mixed.hue, mixed.saturation) = (-28, 21, -15)
+        mixed[.blues].lightness = 100
+        light[.reds].lightness = -70
+        light[.greens].lightness = 100
+        light[.cyans].lightness = 45
+        var strong = ranged, vivid = HueSaturationParams()
+        (strong.saturation, vivid.saturation) = (45, 100)
+        strong[.yellows].saturation = 80
+        var tint = lighter
+        tint.colorize = true
+        return formulas([ranged, master, lighter, mixed, light, strong, vivid, tint].map(Adjustment.hueSaturation))
     }
 
     private func rangedHue() throws -> Adjustment {
@@ -420,6 +476,10 @@ import Testing
         var vibrance = VibranceParams()
         vibrance.vibrance = 82
         vibrance.saturation = -19
+        var oldVibrance = vibrance, muted = vibrance
+        oldVibrance.usesEarlierFormula = true
+        muted.vibrance = -67
+        muted.saturation = 25
         var hue = HueSaturationParams()
         hue.hue = 132
         hue.saturation = 72
@@ -456,7 +516,7 @@ import Testing
         gradient.reverse = true
         gradient.dither = true
         return [.brightnessContrast(brightness), .brightnessContrast(legacy), .levels(levels), .curves(curves),
-                .exposure(exposure), .exposure(film), .vibrance(vibrance), .hueSaturation(hue), .hueSaturation(colorize),
+                .exposure(exposure), .exposure(film), .vibrance(vibrance), .vibrance(oldVibrance), .vibrance(muted), .hueSaturation(hue), .hueSaturation(colorize),
                 .colorBalance(balance), .blackAndWhite(blackWhite), .photoFilter(photo), .channelMixer(mixer),
                 .selectiveColor(selective), .selectiveColor(absolute), .gradientMap(gradient), .posterize(levels: 255)]
     }

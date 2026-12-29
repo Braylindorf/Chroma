@@ -42,6 +42,9 @@ final class BrushTool: Tool {
     private var cloneOffset: IntPoint?
     private var strokeCloneOffset: IntPoint?
     private var airbrush: Task<Void, Never>?
+    private var tailTask: Task<Void, Never>?
+    private var tailRequest: (deadline: ContinuousClock.Instant, sample: BrushSample)?
+    private var tailDirty: IntRect?
     private struct QueuedStroke {
         let start: ToolEvent
         var drags: [BrushSample] = []
@@ -64,6 +67,7 @@ final class BrushTool: Tool {
     }
 
     isolated deinit {
+        tailTask?.cancel()
         airbrush?.cancel()
         if case .worker(let worker) = stroke { worker.cancel() }
     }
@@ -131,7 +135,7 @@ final class BrushTool: Tool {
             stroke = .synchronous(BrushStroke(destination: destination, settings: settings, start: anchor,
                                              shape: shape, ink: ink))
         }
-        process(.start(lineTo: anchor.hasSamePathPoint(as: sample) ? nil : sample), ctx)
+        process(.start(lineTo: anchor.hasSamePathPoint(as: sample) ? nil : sample), ctx, timestamp: sample.timestamp)
         startAirbrush(ctx, enabled: settings.airbrush)
     }
 
@@ -144,12 +148,16 @@ final class BrushTool: Tool {
     }
 
     func mouseDragged(_ event: ToolEvent, _ ctx: any ToolContext) {
+        let previous = pointer
         mouseMoved(event, ctx)
         let sample = BrushSample(event, allowsStraightDrag: allowsStraightDrag)
         if let index = queuedStrokes.indices.last, queuedStrokes[index].end == nil {
             queuedStrokes[index].drags.append(sample)
         } else if !finishing, mixerStroke?.loadOnly != true {
             process(.drag(sample), ctx)
+            if id == .brush, previous?.hasSamePathPoint(as: sample) != true || sample.constrainsLine {
+                scheduleTail(sample, ctx)
+            }
         }
     }
 
@@ -182,7 +190,9 @@ final class BrushTool: Tool {
     func mouseMoved(_ event: ToolEvent, _ ctx: any ToolContext) {
         pointer = BrushSample(event)
         optionHeld = event.modifiers.contains(.option)
-        ctx.invalidateOverlay()
+        // Source points, the sampling crosshair and the mixer load cursor can change along with the tip.
+        if usesSourcePoint || id == .backgroundEraser || isMixer { ctx.invalidateOverlay() }
+        else { ctx.invalidateBrushOutline(for: id) }
     }
 
     func modifiersChanged(_ modifiers: ToolModifiers, _ ctx: any ToolContext) {
@@ -275,6 +285,8 @@ final class BrushTool: Tool {
         if !finishing {
             finishing = true
             airbrush?.cancel()
+            tailTask?.cancel()
+            tailRequest = nil
             process(input, ctx)
         }
         switch stroke {
@@ -324,7 +336,7 @@ final class BrushTool: Tool {
             ctx.document.updateLayer(destination.id) { $0.mask?.settlePaintTiles() }
         }
         let paint = strokePaint
-        resetStroke()
+        resetStroke(ctx)
         if shouldCommit {
             if let paint { ctx.commit("\(id.displayName) Tool", painting: paint) } else { ctx.commit("\(id.displayName) Tool") }
         }
@@ -360,7 +372,7 @@ final class BrushTool: Tool {
         if let destination, let publishedRevision, let dirty {
             destination.restorePreview(ctx, revision: publishedRevision, dirty: dirty)
         }
-        resetStroke()
+        resetStroke(ctx)
         ctx.invalidateOverlay()
     }
 
@@ -374,7 +386,12 @@ final class BrushTool: Tool {
         return true
     }
 
-    private func resetStroke() {
+    private func resetStroke(_ ctx: any ToolContext) {
+        tailTask?.cancel()
+        tailTask = nil
+        tailRequest = nil
+        if let tailDirty { ctx.invalidate(tailDirty) }
+        tailDirty = nil
         airbrush?.cancel()
         airbrush = nil
         if case .worker(let worker) = stroke { worker.cancel() }
@@ -389,8 +406,64 @@ final class BrushTool: Tool {
         finishing = false
     }
 
-    private func process(_ input: BrushStroke.Input, _ ctx: any ToolContext) {
+    /// One sleeper per burst. Continuous motion moves the deadline without enqueuing
+    /// raster work, starting new tasks or dropping any input from the actual stroke.
+    private func scheduleTail(_ sample: BrushSample, _ ctx: any ToolContext) {
+        guard !sample.constrainsLine, let stroke, !stroke.settings.airbrush, stroke.settings.diameter <= 256,
+              destination?.isMask == false, ctx.document.colorMode == .rgb, ctx.supportsBrushPreview else {
+            tailRequest = nil
+            return
+        }
+        tailRequest = (.now + .milliseconds(18), sample)
+        guard tailTask == nil else { return }
+        tailTask = Task { [weak self, weak ctx] in
+            while let (deadline, sample) = self?.tailRequest {
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                guard let self, let ctx, !Task.isCancelled else { return }
+                guard deadline == tailRequest?.deadline else { continue }
+                tailTask = nil
+                guard let destination, validate(ctx) else { return }
+                switch self.stroke {
+                case .synchronous(let stroke):
+                    if let layer = ctx.document.layer(destination.id),
+                       let tail = stroke.previewTail(to: sample, in: layer) {
+                        showTail(tail, ctx)
+                    }
+                case .worker(let worker):
+                    worker.previewTail(to: sample, deadline: deadline) { [weak self, weak ctx, weak worker] in
+                        guard let self, let ctx, let worker else { return }
+                        self.publish(worker, ctx)
+                    }
+                case nil: break
+                }
+                return
+            }
+            self?.tailTask = nil
+        }
+    }
+
+    private func showTail(_ tail: BrushStroke.Tail, _ ctx: any ToolContext) {
+        guard let destination, let tailRequest else { return }
+        let rect = tailDirty.map { $0.union(tail.dirty) } ?? tail.dirty
+        tailDirty = tail.dirty
+        ctx.previewBrush(tail.raster, layer: destination.id, dirty: rect, timestamp: tailRequest.sample.timestamp)
+    }
+
+    private func invalidatePaint(_ rect: IntRect, timestamp: Double, _ ctx: any ToolContext) {
+        dirty = dirty.union(rect)
+        let damage = tailDirty.map { $0.union(rect) } ?? rect
+        tailDirty = nil
+        ctx.invalidatePaint(damage, timestamp: timestamp)
+    }
+
+    private func process(_ input: BrushStroke.Input, _ ctx: any ToolContext, timestamp downTimestamp: Double = 0) {
         guard let destination, validate(ctx) else { return }
+        let timestamp: Double = switch input {
+        case .start: downTimestamp
+        case .drag(let sample): sample.timestamp
+        case .finish(let sample, _): sample?.timestamp ?? 0
+        case .pathLine, .pathBreak, .repeatDab: 0
+        }
         switch stroke {
         case .synchronous(let stroke):
             stroke.accept(input)
@@ -403,13 +476,10 @@ final class BrushTool: Tool {
                 }
                 publishedRevision = destination.revision(of: layer)
             }
-            if let dirty {
-                self.dirty = self.dirty.union(dirty)
-                ctx.invalidate(dirty)
-            }
+            if let dirty { invalidatePaint(dirty, timestamp: timestamp, ctx) }
             if let failure = stroke.failure { discardFailedStroke(failure, ctx) }
         case .worker(let worker):
-            worker.submit(input) { [weak self, weak ctx, weak worker] in
+            worker.submit(input, timestamp: timestamp) { [weak self, weak ctx, weak worker] in
                 guard let self, let ctx, let worker else { return }
                 self.publish(worker, ctx)
             }
@@ -427,8 +497,10 @@ final class BrushTool: Tool {
                 batch.apply(to: &layer)
                 publishedRevision = destination.revision(of: layer)
             }
-            dirty = dirty.union(batch.dirty)
-            ctx.invalidate(batch.dirty)
+            invalidatePaint(batch.dirty, timestamp: batch.timestamp, ctx)
+        }
+        if let tail = updates.tail, tail.deadline == tailRequest?.deadline {
+            showTail(tail.pixels, ctx)
         }
         if let finishedAt = updates.finishedAt {
             completeStroke(at: finishedAt, residue: isMixer ? worker.mixerResidue() : nil,

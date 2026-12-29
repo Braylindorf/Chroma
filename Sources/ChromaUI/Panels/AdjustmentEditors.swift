@@ -77,13 +77,14 @@ struct AdjustmentEditor: View {
 private struct ResetRow: View {
     var isDefault: Bool
     var help = "Restore the default settings."
+    var usesEarlierFormula = false
     var reset: () -> Void
     var body: some View {
         HStack {
             Spacer()
             Button("Reset", action: reset)
                 .buttonStyle(ChromaButtonStyle(.ghost))
-                .help(help)
+                .help(usesEarlierFormula ? "\(help) The layer then uses the current formula. Undo brings the earlier one back." : help)
                 .disabled(because: isDefault ? "Already at the default settings." : nil)
         }
     }
@@ -98,7 +99,10 @@ private struct BrightnessContrastEditor: View {
         NumericSliderRow(label: "Brightness", float: $p.brightness, range: -150...150, onCommit: onCommit)
         NumericSliderRow(label: "Contrast", float: $p.contrast, range: -50...100, onCommit: onCommit)
         Toggle("Use legacy", isOn: Binding(get: { p.useLegacy }, set: { p.useLegacy = $0; onCommit() })).toggleStyle(.chroma)
-        ResetRow(isDefault: p == BrightnessContrastParams()) { p = BrightnessContrastParams(); onCommit() }
+        if p.usesEarlierFormula, !p.useLegacy {
+            EarlierFormulaToggle(isOn: Binding(get: { p.usesEarlierFormula }, set: { p.usesEarlierFormula = $0; onCommit() }))
+        }
+        ResetRow(isDefault: p == BrightnessContrastParams(), usesEarlierFormula: p.usesEarlierFormula) { p = BrightnessContrastParams(); onCommit() }
     }
 }
 
@@ -120,7 +124,20 @@ private struct VibranceEditor: View {
         NumericSliderRow(label: "Vibrance", float: $p.vibrance, range: -100...100, onCommit: onCommit)
         NumericSliderRow(label: "Saturation", float: $p.saturation, range: -100...100,
                          track: [RGBA(white: 0.5).opaqueColor, RGBA(r: 1, g: 0.2, b: 0.2).opaqueColor], onCommit: onCommit)
-        ResetRow(isDefault: p == VibranceParams()) { p = VibranceParams(); onCommit() }
+        if p.usesEarlierFormula {
+            EarlierFormulaToggle(isOn: Binding(get: { p.usesEarlierFormula }, set: { p.usesEarlierFormula = $0; onCommit() }))
+        }
+        ResetRow(isDefault: p == VibranceParams(), usesEarlierFormula: p.usesEarlierFormula) { p = VibranceParams(); onCommit() }
+    }
+}
+
+/// Shown only on layers from files drawn with the earlier formula.
+private struct EarlierFormulaToggle: View {
+    @Binding var isOn: Bool
+    var body: some View {
+        Toggle("Use earlier formula", isOn: $isOn)
+            .toggleStyle(.chroma)
+            .help("This layer keeps the look it had in an earlier version of Chroma. Turn this off to use the current formula.")
     }
 }
 
@@ -175,7 +192,15 @@ private struct HueSaturationEditor: View {
         }))
         .toggleStyle(.chroma)
         .help("Tint the entire image with one hue.")
-        ResetRow(isDefault: p == HueSaturationParams(), help: "Reset Master and all hue ranges.") {
+        if p.usesEarlierFormula {
+            EarlierFormulaToggle(isOn: Binding(get: { p.usesEarlierFormula }, set: {
+                finishSliderEdits()
+                p.usesEarlierFormula = $0
+                onCommit()
+            }))
+        }
+        ResetRow(isDefault: p == HueSaturationParams(), help: "Reset Master and all hue ranges.",
+                 usesEarlierFormula: p.usesEarlierFormula) {
             finishSliderEdits()
             p = HueSaturationParams()
             onCommit()
@@ -240,8 +265,7 @@ private struct BlackWhiteEditor: View {
                              track: [RGBA.black.opaqueColor, HSBA(h: row.2, s: 0.8, b: 0.9).rgba.opaqueColor], onCommit: onCommit)
         }
         HStack {
-            Toggle("Tint", isOn: Binding(get: { p.tint != nil },
-                                         set: { p.tint = $0 ? RGBA(r: 0.88, g: 0.75, b: 0.55) : nil; onCommit() }))
+            Toggle("Tint", isOn: Binding(get: { p.tintEnabled }, set: { p.tintEnabled = $0; onCommit() }))
                 .toggleStyle(.chroma)
             Spacer()
             if p.tint != nil {
@@ -330,7 +354,10 @@ private struct SelectiveColorEditor: View {
         ChromaSegmented("Method", selection: Binding(get: { p.absolute }, set: { p.absolute = $0; onCommit() }),
                         options: [(false, "Relative"), (true, "Absolute")])
             .help("Relative changes the ink that is there. Absolute adds the amount itself.")
-        ResetRow(isDefault: p == SelectiveColorParams()) { p = SelectiveColorParams(); onCommit() }
+        if p.usesEarlierFormula {
+            EarlierFormulaToggle(isOn: Binding(get: { p.usesEarlierFormula }, set: { p.usesEarlierFormula = $0; onCommit() }))
+        }
+        ResetRow(isDefault: p == SelectiveColorParams(), usesEarlierFormula: p.usesEarlierFormula) { p = SelectiveColorParams(); onCommit() }
     }
 }
 

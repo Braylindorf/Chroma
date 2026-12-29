@@ -12,8 +12,8 @@ final class RulerView: NSView {
     enum Axis { case horizontal, vertical }
     let axis: Axis
     /// Document → canvas-view transform and the canvas view's size (the ruler sits outside the canvas).
-    var viewport = Viewport() { didSet { rangeMayHaveChanged() } }
-    var canvasSize: CGSize = .zero { didSet { rangeMayHaveChanged() } }
+    var viewport = Viewport() { didSet { if viewport != oldValue { rangeMayHaveChanged() } } }
+    var canvasSize: CGSize = .zero { didSet { if canvasSize != oldValue { rangeMayHaveChanged() } } }
     /// Pointer position along the ruler, in canvas view points.
     var pointer: CGFloat? { didSet { if pointer != oldValue { movePointerMarker() } } }
     /// Unit, document resolution (ppi) and the percent reference (the document's width or height, in pixels).

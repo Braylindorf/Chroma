@@ -152,10 +152,17 @@ public protocol ToolContext: AnyObject {
     func revert()
     /// Pixels changed in this document rect (nil = all). Schedules a redraw.
     func invalidate(_ documentRect: IntRect?)
+    /// The event that produced these pixels, in seconds of system uptime. Zero for generated paint.
+    func invalidatePaint(_ rect: IntRect, timestamp: Double)
+    /// Shows a provisional stroke segment in the canvas without updating the document.
+    var supportsBrushPreview: Bool { get }
+    func previewBrush(_ raster: RasterContent, layer: LayerID, dirty: IntRect, timestamp: Double)
     /// Sends a display-only transform sample. Returns false for contexts without a preview renderer.
     func setTransformPreview(_ preview: TransformPreview?) -> Bool
     /// Overlay items changed; the canvas asks the active tool for `overlay(_:)` again.
     func invalidateOverlay()
+    /// Only the brush footprint moved or changed shape. Other overlay items remain valid.
+    func invalidateBrushOutline(for tool: ToolID)
     /// Publish completed paint gestures before a tool takes a pixel snapshot.
     func finishReleasedPaint()
     /// Flattened visible image for "sample all layers" (cached by the session between edits).
@@ -169,6 +176,10 @@ public protocol ToolContext: AnyObject {
     /// Changes at every write to a swatch, even of the same color, so that a late sample can tell the person has chosen
     /// a color since. The swatches are shared by every open document.
     func swatchRevision(background: Bool) -> Int
+    /// The swatch as the app keeps it. `foregroundColor` and `backgroundColor` convert to the document's color mode both ways,
+    /// so a tool that takes its own change back reads and writes the swatch here. Default: those colors.
+    func storedSwatch(background: Bool) -> RGBA
+    func restoreSwatch(_ color: RGBA, background: Bool)
     /// Captures a source for paint sampling. The returned work can run on the paint worker.
     func paintCompositeSource() -> @Sendable () -> PixelBuffer
     /// Captures a paint source for a caller-owned document snapshot.
@@ -229,16 +240,25 @@ public enum UsedPaint: Sendable, Equatable {
 }
 
 public extension ToolContext {
+    func invalidateBrushOutline(for tool: ToolID) { invalidateOverlay() }
+
     func commitTransform(_ actionName: String, repeating transform: TransformRepeat, exact: Bool) { commit(actionName) }
 
     func commit(_ actionName: String, painting paint: UsedPaint) { commit(actionName) }
     func takeBackStep(adding layer: LayerID) -> Bool { false }
     var canvasBackingScale: Double { 1 }
     var supportsDeferredBrushCommit: Bool { false }
+    func invalidatePaint(_ rect: IntRect, timestamp: Double) { invalidate(rect) }
+    var supportsBrushPreview: Bool { false }
+    func previewBrush(_ raster: RasterContent, layer: LayerID, dirty: IntRect, timestamp: Double) {}
     func finishReleasedPaint() {}
     func sampleCompositeColor(_ snapshot: Document, in region: IntRect) throws -> RGBA? { nil }
     func compositeColorSampler(for snapshot: Document) -> (@Sendable (IntRect) throws -> RGBA?)? { nil }
     func swatchRevision(background: Bool) -> Int { 0 }
+    func storedSwatch(background: Bool) -> RGBA { background ? backgroundColor : foregroundColor }
+    func restoreSwatch(_ color: RGBA, background: Bool) {
+        if background { backgroundColor = color } else { foregroundColor = color }
+    }
     func foregroundAnalysisSource() -> ForegroundAnalysisSource? { nil }
     func setForegroundAnalysisInProgress(_ inProgress: Bool) {}
     func setTransformPreview(_ preview: TransformPreview?) -> Bool { false }

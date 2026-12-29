@@ -18,7 +18,7 @@ import Testing
         let url = directory.appendingPathComponent("pattern.chroma")
         try DocumentIO.writeNative(doc, to: url)
         let manifest = try NativeAnnotationsTests.manifest(url)
-        #expect(manifest["features"] as? [String] == ["pattern-fills"])
+        #expect(manifest["features"] as? [String] == ["layer-effect-drawing", "pattern-fills"])
         #expect((manifest["patterns"] as? [Any])?.count == 1)
         let opened = try DocumentIO.read(from: url)
         guard case .patternFill(let a)? = opened.layer(first.id)?.content,
@@ -38,6 +38,7 @@ import Testing
         let json = String(decoding: bytes[offset..<offset + length], as: UTF8.self)
         for damaged in [
             json.replacingOccurrences(of: "pattern-fills", with: "cubic-shapes"),
+            json.replacingOccurrences(of: "layer-effect-drawing", with: "cubic-shapes"),
             json.replacingOccurrences(of: #""scale":0.625"#, with: #""scale":10.5"#),
             json.replacingOccurrences(of: #""width":2"#, with: #""width":2147483647"#)
         ] {
@@ -49,6 +50,25 @@ import Testing
             corrupt.append(bytes[(offset + length)...])
             #expect(throws: IOError.self) { try NativeDocument.read(corrupt) }
         }
+        // Without the field, tiles keep their smooth sampling, and the file doesn't need the feature.
+        var earlier = doc, smooth = fill
+        smooth.placement.usesPixelGrid = nil
+        earlier.layers = [Layer(name: "Earlier", content: .patternFill(smooth))]
+        try DocumentIO.writeNative(earlier, to: url)
+        #expect(try NativeAnnotationsTests.manifest(url)["features"] as? [String] == ["pattern-fills"])
+        #expect(try Data(contentsOf: url).range(of: Data("usesPixelGrid".utf8)) == nil)
+        guard case .patternFill(let kept)? = try DocumentIO.read(from: url).layers.first?.content else {
+            Issue.record("Expected a live fill")
+            return
+        }
+        #expect(kept == smooth)
+        // Tiles at 100% look the same either way.
+        smooth.scale = 1
+        smooth.angle = 0
+        smooth.placement.usesPixelGrid = true
+        earlier.layers = [Layer(name: "Aligned", content: .patternFill(smooth))]
+        try DocumentIO.writeNative(earlier, to: url)
+        #expect(try NativeAnnotationsTests.manifest(url)["features"] as? [String] == ["pattern-fills"])
         var plain = doc
         plain.layers = [Layer(name: "Solid", content: .solidColor(.white))]
         try DocumentIO.writeNative(plain, to: url)
@@ -170,4 +190,31 @@ func patternFillPSDRoundTripAndCachedFallback(fileExtension: String, gray: Bool)
             }
         }
     }
+}
+
+/// Indexed pattern records carry interleaved RGB triples, then the palette size and transparent index.
+@Test func patternFillReadsIndexedPatternRecord() throws {
+    func word(_ value: UInt32) -> Data { withUnsafeBytes(of: value.bigEndian) { Data($0) } }
+    func read(_ depth: UInt32, count: UInt16 = 256) throws -> PatternFill? {
+        let rect = word(0) + word(0) + word(1) + word(3)
+        let plane = word(depth) + rect + Data([0, UInt8(depth), 0, 2, 1, 255])
+        let list = rect + word(1) + word(1) + word(UInt32(plane.count)) + plane + word(0) + word(0)
+        var pattern = word(1) + word(2) + word(0) + word(1) + Data([0, 65, 1, 66])
+        pattern.append(Data([0, 0, 0, 31, 73, 64, 209, 18, 95]) + Data(count: 3 * 253))
+        pattern.appendBE(count)
+        pattern.appendBE(UInt16(255))
+        pattern.append(word(3) + word(UInt32(list.count)) + list)
+        var patterns = Data()
+        try PSDStructure.appendTaggedBlock("Patt", word(UInt32(pattern.count)) + pattern, to: &patterns, alignment: 4)
+        let ref = PSDDescriptor(type: "Ptrn", entries: [("Idnt", .text("B"))])
+        let descriptor = PSDDescriptor(type: "null", entries: [("Ptrn", .object(ref))])
+        let result = try PSDLayerRecordTests().open(blocks: [("PtFl", descriptor.versionedBytes())], patterns: patterns)
+        #expect(!result.canSaveInPlace)
+        guard case .patternFill(let fill)? = result.document.layers.first?.content else { return nil }
+        return fill
+    }
+    let fill = try #require(try read(8))
+    #expect(fill.pattern.rgba8 == Data([209, 18, 95, 255, 31, 73, 64, 255, 0, 0, 0, 0]))
+    #expect(try read(16) == nil)
+    #expect(try read(8, count: 2) == nil)
 }

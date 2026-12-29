@@ -40,6 +40,7 @@ final class CanvasHoverBounds {
     /// Returns true when `rect` changed.
     @discardableResult
     func update(_ session: EditorSession, pointer: CGPoint?, canvasHover: Bool) -> Bool {
+        guard canvasHover || layersPanelLayer != nil else { return clear() }
         let prefs = MovePreferences.shared
         let selection = session.options.selection
         let panel = prefs.showsLayersPanelHoverBounds ? layersPanelLayer : nil

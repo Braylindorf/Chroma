@@ -57,7 +57,10 @@ public struct Selection: Sendable, Equatable {
         return mask.data.withUnsafeBufferPointer { samples in
             for y in bounds.minY..<bounds.maxY {
                 let start = y * mask.width + bounds.x
-                if samples[start..<(start + bounds.width)].contains(where: { $0 != 0 && $0 != 255 }) { return false }
+                var softest: UInt8 = 0
+                // 255 and 0 come out as 0 and 1. Without an early exit in the row, many samples go at once.
+                for i in start..<(start + bounds.width) { softest = max(softest, samples[i] &+ 1) }
+                if softest > 1 { return false }
             }
             return true
         }

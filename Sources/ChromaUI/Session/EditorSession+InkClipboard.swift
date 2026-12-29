@@ -12,7 +12,7 @@ extension EditorSession {
         let name = pasteboard.name, revision = pasteboard.changeCount
         let settings = app.colorSettings.conversion
         let maskTarget = paintTarget == .mask
-        prepareImageEdit(prepare: { source -> InkClipboardWrite? in
+        prepareImageEdit(cut ? "Cut" : merged ? "Copy Merged" : "Copy", prepare: { source -> InkClipboardWrite? in
             guard let (raster, area) = try source.copyingInks(merged: merged, removing: cut, maskTarget: maskTarget),
                   let profile = source.cmykProfile else { return nil }
             var normalized = raster
@@ -54,7 +54,7 @@ extension EditorSession {
         if let reason = cut ? availability.cutPixels : availability.copyPixels { showMessage(reason); return }
         let maskTarget = paintTarget == .mask
         let action = cut ? "Layer Via Cut" : "Layer Via Copy"
-        prepareImageEdit(prepare: { source -> Document? in
+        prepareImageEdit(action, prepare: { source -> Document? in
             guard let id = source.activeLayerID,
                   let (raster, _) = try source.copyingInks(merged: false, removing: cut, maskTarget: maskTarget) else { return nil }
             var result = source
@@ -69,17 +69,14 @@ extension EditorSession {
         })
     }
 
-    func clearInks(destination: CanvasGestureInput? = nil) {
+    func clearInks() {
         if isConvertingMode { showMessage("A conversion is running."); return }
         endPreviewIfNeeded()
         endPendingToolEdits()
-        if let destination, !destination.isValid(in: document) { return }
-        let id = destination.map { $0.layer } ?? document.activeLayerID
-        let selection = destination.map { $0.selection } ?? document.selection
-        let maskTarget = destination.map { $0.target == .mask } ?? (paintTarget == .mask)
         do {
             var result = document
-            if try result.removeClipboardInks(from: id, selection: selection, maskTarget: maskTarget, canvasOnly: true) {
+            if try result.removeClipboardInks(from: document.activeLayerID, selection: document.selection,
+                                              maskTarget: paintTarget == .mask, canvasOnly: true) {
                 performImmediately("Clear", constrainingEdits: false) { $0 = result }
             }
         } catch {

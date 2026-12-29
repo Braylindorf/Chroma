@@ -28,13 +28,23 @@ public enum CanvasRotation: Sendable, Equatable {
 
 public enum ImageOps {
     package static let maximumSide = 300_000
-    @TaskLocal static var selectionByteLimit = 1_073_741_824
+
+    /// A sparse canvas can be much larger than a new selection or layer mask. Check the
+    /// final storage depth before sampling, queuing work or allocating its first buffer.
+    package static func newMaskReason(_ size: IntSize, word: Bool = false) -> String? {
+        guard !size.isEmpty, size.width <= GrayBuffer.maximumMaskBytes / (word ? 2 : 1) / size.height else {
+            return word
+                ? "This canvas is too large for a 16-bit layer mask. Reduce the canvas size first."
+                : "This canvas is too large for a selection or layer mask. Reduce the canvas size first."
+        }
+        return nil
+    }
 
     /// Selection coverage is dense, even on an empty canvas. Permit an existing large
     /// selection to shrink or turn in place, but cap growth like a byte layer mask.
     package static func fitsSelection(_ size: IntSize, in doc: Document) -> Bool {
         guard let selection = doc.selection else { return true }
-        return !size.isEmpty && size.width <= max(selection.mask.data.count, selectionByteLimit) / size.height
+        return !size.isEmpty && size.width <= max(selection.mask.data.count, GrayBuffer.maximumMaskBytes) / size.height
     }
 
     /// A resize may keep or shrink a side that was already over the limit when the file opened.
@@ -183,7 +193,8 @@ public enum ImageOps {
     }
 
     /// The caller checks the side limits. A sized crop can use a larger intermediate frame before resampling.
-    static func cropFrame(_ doc: Document, to rect: IntRect, deletePixels: Bool) -> Document {
+    static func cropFrame(_ doc: Document, to rect: IntRect, deletePixels: Bool,
+                          shouldContinue: () -> Bool = { true }) -> Document {
         guard InkOperation.crop.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
               !rect.isEmpty, fitsSelection(rect.size, in: doc) else { return doc }
         let delta = IntPoint(x: -rect.x, y: -rect.y)
@@ -197,6 +208,7 @@ public enum ImageOps {
         let shift = CGAffineTransform(translationX: Double(delta.x), y: Double(delta.y))
         let bounds = out.bounds
         walk(&out.layers) { layer in
+            guard shouldContinue() else { return }
             let oldGradientBounds = gradientBounds(layer, in: doc.bounds)
             if var board = layer.artboard {
                 board.rect = board.rect.offset(by: delta)
@@ -205,7 +217,7 @@ public enum ImageOps {
             VectorGeometry.translate(&layer, by: delta, colorSpace: colorSpace, format: doc.pixelFormat)
             if deletePixels {
                 clipRaster(&layer, to: bounds, format: doc.pixelFormat)
-                if var mask = layer.mask {
+                if var mask = layer.mask, !bounds.contains(mask.bounds.offset(by: mask.origin)) {
                     let kept = mask.bounds.offset(by: mask.origin).intersection(bounds)
                     let local = kept.offsetBy(dx: -mask.origin.x, dy: -mask.origin.y)
                     if let words = mask.wordBuffer {
@@ -218,8 +230,10 @@ public enum ImageOps {
                     layer.mask = mask
                 }
             }
+            if layer.mask?.featherCanvas != nil { layer.mask?.featherCanvas = bounds.size }
             mapGradient(&layer, from: oldGradientBounds, newCanvas: bounds, by: shift)
         }
+        guard shouldContinue() else { return doc }
         out.guides = mappedGuides(doc.guides, by: shift)
         out.mapAnnotations(by: shift)
         return out
@@ -230,10 +244,9 @@ public enum ImageOps {
         if layer.withInks({ $0.clip(to: bounds) }) != nil { return }
         guard layer.kind != .text, layer.kind != .shape else { return }
         layer.withRaster { raster in
-            if raster.surface.format == .rgba16u {
-                raster = raster.clippingExact16(to: bounds)
+            if raster.surface.format == format || raster.surface.format == .rgba16u || format == .rgba16u {
+                raster = raster.clipping(to: bounds)
             } else {
-                let format = format == .rgba16u ? raster.surface.format : format
                 if let clipped = ImageResampler.raster(raster, source: bounds, mapping: ImageMapping(.identity),
                                                        interpolation: .nearestNeighbor, format: format) {
                     raster = clipped
@@ -328,6 +341,7 @@ public enum ImageOps {
                     mask.buffer = ImageResampler.gray(mask.buffer, origin: mask.origin, output: bounds, mapping: mapping,
                                                       interpolation: interpolation, outside: mask.defaultValue, sourcePlane: plane)
                 }
+                if mask.featherCanvas != nil { mask.featherCanvas = size }
                 mask.origin = bounds.isEmpty ? .zero : bounds.origin
                 mask.touch()
                 layer.mask = mask
@@ -388,22 +402,36 @@ public enum ImageOps {
 
     /// Trims transparent (or top-left-colored) borders of the visible composite.
     public static func trim(_ doc: Document, transparent: Bool = true) -> Document {
+        (try? trim(doc, transparent: transparent, renderedBounds: nil)) ?? doc
+    }
+
+    /// The app supplies the renderer for effects that the point-sampled composite can't draw.
+    package static func trim(_ doc: Document, transparent: Bool = true,
+                             renderedBounds: (@Sendable (Document, Bool) throws -> IntRect?)?) throws -> Document {
         guard InkOperation.trim.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
               !doc.size.isEmpty else { return doc }
-        guard let deep = try? LayerTreeStack.needsWorker(doc) else { return doc }
+        let deep = try LayerTreeStack.needsWorker(doc)
+        let needsRender = renderedBounds != nil && doc.inkFormat == nil && doc.layerTree.contains {
+            $0.layer.isVisible && ($0.layer.style?.drawsEffects == true
+                || (!$0.layer.transparencyShapesLayer && $0.layer.separatesClippedLayers))
+        }
+        let rendered = needsRender ? try renderedBounds?(doc, transparent) : nil
         // Both sampling and cropping recurse through the layer tree. Deep trees
         // must stay on the reserved stack, including per-pixel work.
-        return (try? LayerTreeStack.run(ifNeeded: deep) {
+        return try LayerTreeStack.run(ifNeeded: deep) {
             let bounds: IntRect?
-            if doc.inkFormat != nil {
+            if needsRender {
+                bounds = rendered
+            } else if doc.inkFormat != nil {
                 bounds = try doc.inkTrimBounds(transparent: transparent)
             } else {
                 bounds = TrimComposite.bounds(doc, transparent: transparent, serial: deep)
             }
             // Unlike a user-entered crop, trim can only reduce the existing dimensions.
             guard let bounds, bounds != doc.bounds, doc.bounds.contains(bounds) else { return doc }
-            return cropFrame(doc, to: bounds, deletePixels: true)
-        }) ?? doc
+            // Fill can hide the source of a visible shadow. Preserve off-canvas sources and masks.
+            return cropFrame(doc, to: bounds, deletePixels: !needsRender)
+        }
     }
 
     /// Flips one layer's pixels about the canvas center, including a linked mask.
@@ -583,6 +611,7 @@ public enum ImageOps {
             if let affine = mapping.affine {
                 mapGradient(&layer, from: oldGradientBounds, newCanvas: bounds, by: affine)
             }
+            if layer.mask?.featherCanvas != nil { layer.mask?.featherCanvas = size }
             if rasterizingExactFill { layer.withPixels { $0.surface = $0.surface.converted(to: .rgba16u) } }
         }
         guard mappedAll else { return nil }
@@ -691,10 +720,7 @@ public enum ImageOps {
     }
 
     static func walk(_ layers: inout [Layer], _ edit: (inout Layer) -> Void) {
-        for i in layers.indices {
-            edit(&layers[i])
-            layers[i].withChildren { walk(&$0, edit) }
-        }
+        for i in layers.indices { layers[i].editTree(edit) }
     }
 
     static func mapCanvasAnnotations(_ doc: inout Document, by transform: CGAffineTransform) {

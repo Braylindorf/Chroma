@@ -25,7 +25,8 @@ import Testing
 
     @Test func tonalOperatorsAndLUTs() throws {
         var brightness = BrightnessContrastParams(brightness: 127.5)
-        check(.brightnessContrast(brightness), SIMD3(0, 0.5, 1), SIMD3(0, 0.81322, 1), tolerance: 0.001)
+        // Straight up to 58%, then the shoulder.
+        check(.brightnessContrast(brightness), SIMD3(0, 0.1, 1), SIMD3(0, 0.222506, 1))
         brightness.useLegacy = true
         check(.brightnessContrast(brightness), SIMD3(0, 0.25, 1), SIMD3(0.5, 0.75, 1))
 
@@ -54,6 +55,63 @@ import Testing
         check(.exposure(exposure), SIMD3(0, 0.5, 1), SIMD3(0, 0.685176, 1))
     }
 
+    @Test(arguments: [-50, -12, -100, 40] as [Float], [-150, -95, 0, 60, 150] as [Float])
+    func contrastKeepsBlackAndWhite(_ contrast: Float, _ brightness: Float) {
+        let adjustment = Adjustment.brightnessContrast(.init(brightness: brightness, contrast: contrast))
+        check(adjustment, .zero, .zero, tolerance: 0)
+        check(adjustment, SIMD3(repeating: 1), SIMD3(repeating: 1), tolerance: 0)
+        let curve = AdjustmentMath.channelLUTs(adjustment, count: 1025)?.r ?? []
+        #expect(curve.count == 1025 && zip(curve, curve.dropFirst()).allSatisfy { $0 <= $1 }, "tones keep their order")
+    }
+
+    @Test func negativeContrastMovesTonesTowardTheMiddle() {
+        let soft = Adjustment.brightnessContrast(.init(contrast: -50))
+        check(soft, SIMD3(0.25, 0.5, 0.75), SIMD3(0.29875, 0.5, 0.70125))
+    }
+
+    /// Tones measured in the merged image of layered files, from 0 to 255.
+    @Test(arguments: [
+        (-95, -50, [0, 6, 29, 55, 67, 82, 94, 109, 124, 139, 184, 255]),
+        (-31, 47, [0, 4, 24, 54, 72, 99, 122, 152, 181, 204, 237, 255]),
+        (23, 70, [0, 5, 31, 79, 110, 157, 188, 215, 235, 245, 253, 255]),
+        (150, -21, [0, 23, 106, 188, 215, 236, 245, 251, 253, 254, 255, 255]),
+    ] as [(Float, Float, [Float])])
+    func brightnessAndContrastMatchMeasuredTones(_ brightness: Float, _ contrast: Float, _ expected: [Float]) {
+        let adjustment = Adjustment.brightnessContrast(.init(brightness: brightness, contrast: contrast))
+        guard let curve = AdjustmentMath.channelLUTs(adjustment, count: 256)?.r else { Issue.record("no curve"); return }
+        for (tone, value) in zip([0, 8, 40, 80, 100, 128, 150, 175, 200, 220, 245, 255], expected) {
+            let result: Float = curve[tone] * 255
+            #expect(abs(result - value) < 2.6, "\(tone) becomes \(result) instead of \(value)")
+        }
+    }
+
+    @Test(arguments: [1, 40, 110.5, 150] as [Float])
+    func negativeBrightnessReversesThePositiveAmount(_ brightness: Float) {
+        let up = BrightnessContrastCurve(.init(brightness: brightness)), down = BrightnessContrastCurve(.init(brightness: -brightness))
+        for step in 0...1000 {
+            let tone = Double(step) / 1000
+            #expect(abs(up(down(tone)) - tone) < 1e-9)
+        }
+    }
+
+    /// Matching interior swatches in a pair of PSDs with and without the clipped adjustment.
+    @Test func vibranceKeepsTheMeasuredHighlights() {
+        var p = VibranceParams()
+        p.vibrance = 25
+        for (before, after) in [(SIMD3<Float>(232, 137, 108), SIMD3<Float>(232, 134, 103)),
+                                (SIMD3(134, 105, 108), SIMD3(135, 104, 108)),
+                                (SIMD3(206, 89, 120), SIMD3(206, 84, 117)),
+                                (SIMD3(216, 91, 120), SIMD3(216, 86, 117))] {
+            check(.vibrance(p), before / 255, after / 255, tolerance: 1.5 / 255)
+        }
+        p.vibrance = 20
+        p.saturation = -10
+        check(.vibrance(p), SIMD3(121, 160, 203) / 255, SIMD3(120, 157, 199) / 255, tolerance: 2 / 255)
+        p.vibrance = 64
+        p.saturation = 36
+        check(.vibrance(p), SIMD3(140, 120, 95) / 255, SIMD3(148, 117, 70) / 255, tolerance: 3 / 255)
+    }
+
     @Test func hueVibranceAndColorBalance() {
         var hue = HueSaturationParams()
         hue.hue = 120
@@ -65,7 +123,10 @@ import Testing
         check(.hueSaturation(hue), SIMD3(repeating: 0.5), SIMD3(0, 1, 0))
 
         var vibrance = VibranceParams()
+        vibrance.vibrance = -50
+        check(.vibrance(vibrance), SIMD3(0.25, 0.75, 0.75), SIMD3(0.3125, 0.6875, 0.6875))
         vibrance.vibrance = 100
+        vibrance.usesEarlierFormula = true
         check(.vibrance(vibrance), SIMD3(0.25, 0.75, 0.75), SIMD3(0.125, 0.875, 0.875))
         let orange = AdjustmentMath.apply(.vibrance(vibrance), to: SIMD4(0.75, 0.49, 0.25, 1))
         #expect(orange.x < 0.8)
@@ -77,6 +138,31 @@ import Testing
         check(.colorBalance(balance), SIMD3(repeating: 0.5), SIMD3(0.7, 0.5, 0.5))
         balance.preserveLuminosity = true
         check(.colorBalance(balance), SIMD3(repeating: 0.5), SIMD3(0.6402, 0.4402, 0.4402))
+    }
+
+    /// RGB8 swatches from the four masked strips of a PSD and its merged image.
+    @Test(arguments: [
+        (31, 100, -47, SIMD3(5, 4, 247), SIMD3(134, 69, 0)),
+        (-106, 25, 46, SIMD3(87, 255, 44), SIMD3(190, 184, 212)),
+        (-154, 66, -24, SIMD3(5, 3, 247), SIMD3(33, 103, 158)),
+        (-118, 45, 14, SIMD3(255, 250, 9), SIMD3(105, 102, 197)),
+    ] as [(Float, Float, Float, SIMD3<Float>, SIMD3<Float>)])
+    func colorizeMatchesMergedSwatches(_ hue: Float, _ saturation: Float, _ lightness: Float,
+                                       _ before: SIMD3<Float>, _ after: SIMD3<Float>) {
+        var p = HueSaturationParams()
+        (p.colorize, p.hue, p.saturation, p.lightness) = (true, hue, saturation, lightness)
+        check(.hueSaturation(p), before / 255, after / 255, tolerance: 3 / 255)
+    }
+
+    @Test func colorizeUsesTheSameLightnessForGrayAndColorRamps() {
+        var p = HueSaturationParams()
+        (p.colorize, p.hue, p.saturation) = (true, 120, 100)
+        for step in 0...16 {
+            let t = Float(step) / 16, span = min(t, 1 - t)
+            let green = SIMD3(t - span, t + span, t - span)
+            check(.hueSaturation(p), SIMD3(repeating: t), green)
+            check(.hueSaturation(p), SIMD3(t - span, t, t + span), green)
+        }
     }
 
     @Test func hueSaturationReadsAndWritesMasterOnlyData() throws {
@@ -96,7 +182,7 @@ import Testing
     @Test func hueRangesUseLinearFadesAndWrapAroundZero() throws {
         let data = Data(#"""
             {"colorize":false,"hue":0,"saturation":0,"lightness":0,"ranges":{
-              "reds":{"hue":0,"saturation":0,"lightness":50,"boundaries":[315,330,30,45]}
+              "reds":{"hue":0,"saturation":0,"lightness":-50,"boundaries":[315,330,30,45]}
             }}
             """#.utf8)
         let adjustment = Adjustment.hueSaturation(try JSONDecoder().decode(HueSaturationParams.self, from: data))
@@ -114,11 +200,71 @@ import Testing
             (SIMD3(1, 0.875, 0), 0),
         ]
         for (sample, weight) in samples {
-            check(adjustment, sample, sample + (1 - sample) * (weight / 2))
+            check(adjustment, sample, sample - (sample - sample.min()) * (weight / 2))
         }
         for gray: Float in [0, 0.25, 0.5, 1] {
             check(adjustment, SIMD3(repeating: gray), SIMD3(repeating: gray), tolerance: 0)
         }
+    }
+
+    /// Master Lightness mixes every channel with white or black. A range moves its colors toward their own lightest or
+    /// darkest channel, so a dark color can't pass its own brightness.
+    @Test func lightnessKeepsDarkColorsDark() {
+        func edit(_ master: Float, _ change: (inout HueSaturationParams) -> Void = { _ in }) -> Adjustment {
+            var params = HueSaturationParams()
+            params.lightness = master
+            change(&params)
+            return .hueSaturation(params)
+        }
+        let maroon = SIMD3<Float>(0.4, 0, 0), pink = SIMD3<Float>(1, 0.6, 0.6)
+        check(edit(50), maroon, SIMD3(0.7, 0.5, 0.5))
+        check(edit(-50), pink, SIMD3(0.5, 0.3, 0.3))
+        check(edit(100), maroon, SIMD3(1, 1, 1))
+        check(edit(-100), pink, .zero)
+        check(edit(50), SIMD3(repeating: 0.2), SIMD3(repeating: 0.6))
+        check(edit(0) { $0[.reds].lightness = 100 }, maroon, SIMD3(repeating: 0.4))
+        check(edit(0) { $0[.reds].lightness = -100 }, pink, SIMD3(repeating: 0.6))
+        check(edit(0) { $0[.reds].lightness = 50 }, SIMD3(0.04, 0.02, 0.02), SIMD3(0.04, 0.03, 0.03))
+        check(edit(50) { $0[.reds].lightness = 50 }, maroon, SIMD3(0.7, 0.6, 0.6))
+        check(edit(0) { $0[.greens].lightness = 100 }, maroon, maroon)
+        // Lightness comes before the other two shifts.
+        check(edit(-50) { $0.saturation = -50 }, pink, SIMD3(0.45, 0.35, 0.35))
+        check(edit(50) { $0.hue = 120 }, maroon, SIMD3(0.5, 0.7, 0.5))
+        for gray: Float in [0, 0.02, 0.5, 1] {
+            check(edit(0) { $0[.reds].lightness = 100 }, SIMD3(repeating: gray), SIMD3(repeating: gray), tolerance: 0)
+        }
+    }
+
+    /// A positive amount divides the saturation, up to full strength. A negative one scales it.
+    @Test func saturationReachesFullStrength() {
+        func edit(_ master: Float, reds: Float = 0) -> Adjustment {
+            var params = HueSaturationParams()
+            params.saturation = master
+            params[.reds].saturation = reds
+            return .hueSaturation(params)
+        }
+        // Saturation 0.2 around a lightness of 0.5.
+        let dull = SIMD3<Float>(0.6, 0.4, 0.4)
+        check(edit(50), dull, SIMD3(0.7, 0.3, 0.3))
+        check(edit(-50), dull, SIMD3(0.55, 0.45, 0.45))
+        check(edit(80), dull, SIMD3(1, 0, 0))
+        check(edit(100), dull, SIMD3(1, 0, 0))
+        check(edit(0, reds: 50), dull, SIMD3(0.7, 0.3, 0.3))
+        check(edit(-50, reds: 100), dull, SIMD3(0.7, 0.3, 0.3))
+        for gray: Float in [0, 0.02, 0.5, 1] {
+            check(edit(100), SIMD3(repeating: gray), SIMD3(repeating: gray), tolerance: 0)
+        }
+    }
+
+    @Test func overlappingRangeLightnessStopsAtTheLightestChannel() throws {
+        let data = Data(#"""
+            {"colorize":false,"hue":0,"saturation":0,"lightness":0,"ranges":{
+              "reds":{"hue":0,"saturation":0,"lightness":80,"boundaries":[315,330,30,45]},
+              "yellows":{"hue":0,"saturation":0,"lightness":80,"boundaries":[0,15,75,90]}
+            }}
+            """#.utf8)
+        let adjustment = Adjustment.hueSaturation(try JSONDecoder().decode(HueSaturationParams.self, from: data))
+        check(adjustment, SIMD3(0.4, 0.2, 0.05), SIMD3(repeating: 0.4)) // 25.7 degrees, inside both ranges.
     }
 
     @Test func defaultHueRangesCoverTheCircleAndCenterOnTheirNamedHues() {
@@ -130,13 +276,11 @@ import Testing
         var master = HueSaturationParams()
         master.hue = 35
         master.saturation = -20
-        master.lightness = 30
         var all = HueSaturationParams()
         for (index, range) in ranges.enumerated() {
             var one = HueSaturationParams()
             one[range].hue = master.hue
             one[range].saturation = master.saturation
-            one[range].lightness = master.lightness
             all[range] = one[range]
             for offset in [-60, 0, 60] {
                 let degrees = Float(60 * index + offset)
@@ -154,9 +298,9 @@ import Testing
 
     @Test func overlappingHueRangesAndMasterUseTheOriginalHue() throws {
         let data = Data(#"""
-            {"colorize":false,"hue":10,"saturation":-10,"lightness":-5,"ranges":{
-              "reds":{"hue":60,"saturation":-20,"lightness":15,"boundaries":[315,330,30,45]},
-              "yellows":{"hue":40,"saturation":-20,"lightness":20,"boundaries":[15,45,75,90]}
+            {"colorize":false,"hue":10,"saturation":-10,"lightness":0,"ranges":{
+              "reds":{"hue":60,"saturation":-20,"lightness":0,"boundaries":[315,330,30,45]},
+              "yellows":{"hue":40,"saturation":-20,"lightness":0,"boundaries":[15,45,75,90]}
             }}
             """#.utf8)
         var ranged = try JSONDecoder().decode(HueSaturationParams.self, from: data)
@@ -164,7 +308,6 @@ import Testing
         // At 30 degrees the first range is full and the second is halfway through its fade-in.
         master.hue = 90
         master.saturation = -40
-        master.lightness = 20
         let pixel = SIMD4<Float>(1, 0.5, 0, 0.75)
         let expected = AdjustmentMath.apply(.hueSaturation(master), to: pixel)
         check(.hueSaturation(ranged), SIMD3(pixel.x, pixel.y, pixel.z), SIMD3(expected.x, expected.y, expected.z))
@@ -194,6 +337,23 @@ import Testing
         #expect(extreme.x.isFinite && extreme.x == extreme.y && extreme.x == extreme.z && extreme.w == 1)
     }
 
+    @Test func disabledTintFollowsColorConversionWithoutTintingPixels() {
+        var p = BlackWhiteParams()
+        p.tintEnabled = true
+        #expect(p.tint == RGBA(r: 0.88, g: 0.75, b: 0.55))
+        p.tint = RGBA(r: 1, g: 0, b: 0)
+        p.tintEnabled = false
+        let mapped = Adjustment.blackAndWhite(p).mappingColors { RGBA(r: $0.g, g: $0.b, b: $0.r) }
+        check(mapped, SIMD3(1, 0, 0), SIMD3(repeating: 0.4))
+        guard case .blackAndWhite(var restored) = mapped else {
+            Issue.record("Missing Black & White adjustment")
+            return
+        }
+        restored.tintEnabled = true
+        #expect(restored.tint == RGBA(r: 0, g: 0, b: 1))
+        #expect(restored.inactiveTint == nil)
+    }
+
     @Test func channelMixerBlackAndWhitePhotoAndSelectiveColor() {
         let mono = BlackWhiteParams()
         let hueWeights: [(SIMD3<Float>, Float)] = [
@@ -221,6 +381,13 @@ import Testing
         selective.absolute = true
         check(.selectiveColor(selective), SIMD3(repeating: 0.5), SIMD3(0.3, 0.5, 0.5))
         check(.selectiveColor(selective), SIMD3(0, 1, 0), SIMD3(0, 1, 0))
+        // Black adds to an ink. The ink's own amount strengthens or weakens what it adds.
+        selective.ranges[.neutrals] = SIMD4(20, -40, 0, 50)
+        check(.selectiveColor(selective), SIMD3(repeating: 0.5), SIMD3(0, 0.6, 0))
+        selective.absolute = false
+        check(.selectiveColor(selective), SIMD3(repeating: 0.5), SIMD3(0.1, 0.55, 0.25))
+        selective.usesEarlierFormula = true
+        check(.selectiveColor(selective), SIMD3(repeating: 0.5), SIMD3(0.2, 0.35, 0.25))
     }
 
     @Test func endpointsQuantizationAndGradientMap() {

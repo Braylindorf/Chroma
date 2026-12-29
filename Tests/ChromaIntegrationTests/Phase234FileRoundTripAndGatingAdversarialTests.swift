@@ -411,7 +411,7 @@ import Testing
             let url = tempURL(ext)
             defer { try? FileManager.default.removeItem(at: url) }
             if mode == .cmyk {
-                try DocumentIO.exportInks(s.document, format: .psd, options: ExportOptions(), to: url)
+                try DocumentIO.exportInks(s.document, format: ext == "psb" ? .psb : .psd, options: ExportOptions(), to: url)
             } else {
                 let comp = try Compositor.exportSource(for: s.document)
                 try DocumentIO.writePSD(s.document, composite: comp, options: ExportOptions(), to: url)

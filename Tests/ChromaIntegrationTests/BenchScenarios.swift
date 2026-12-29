@@ -1,6 +1,7 @@
 import ChromaCore
 import ChromaIO
 import ChromaRender
+@testable import ChromaTestSupport
 import ChromaTools
 import ChromaUI
 import CoreGraphics

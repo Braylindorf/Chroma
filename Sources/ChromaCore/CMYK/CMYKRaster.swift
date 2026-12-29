@@ -153,7 +153,7 @@ extension CMYKRaster {
         editIndependentTiles(at: coords, parallel: rect.area >= Tile.size * Tile.size, edit)
     }
 
-    mutating func editIndependentTiles(at coords: [TileCoord], parallel: Bool = true,
+    package mutating func editIndependentTiles(at coords: [TileCoord], parallel: Bool = true,
         _ edit: @escaping @Sendable (TileCoord, IntRect, inout CMYKTile?) -> Bool) {
         let origin = offset
         struct Job {

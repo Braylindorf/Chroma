@@ -134,6 +134,55 @@ import Testing
     try compare(first)
 }
 
+@Test(arguments: [2, 4])
+func paintReusesRefinedBackdropAcrossCheckpointEdges(factor: Int) throws {
+    let size = IntSize(width: 512 * factor + 577, height: 673)
+    let edge = 512 * factor
+    let lower = Layer.pixels("Lower", buffer: PixelBuffer(width: 688, height: 600, fill: .black),
+                             at: IntPoint(x: edge - 303, y: 51))
+    let upper = Layer.pixels("Paint", buffer: PixelBuffer(width: 1, height: 1, fill: .clear))
+    var document = Document(size: size, layers: [lodColor("Paper", .white), lower, upper])
+    let compositor = Compositor()
+    let target = CanvasTarget(rect: document.bounds, grid: DisplayGrid(factor: factor))
+    let refinement = CanvasRefinement(viewport: .fit(size, in: CGSize(width: 400, height: 300)),
+                                      visible: document.bounds, reducedQuality: false, overview: nil, timings: nil)
+    for _ in 0..<40 {
+        let frame = try compositor.renderProgressive(document, dirty: .zero, target: target, refinement: refinement)
+        if frame.isFinal { break }
+    }
+    try #require(compositor.settledViewportTarget(for: document.bounds) == target)
+
+    let crossing = IntRect(x: edge - 32, y: 496, width: 64, height: 60)
+    var dab = crossing
+    func paint(_ id: LayerID, _ color: RGBA) {
+        document.updateLayer(id) { layer in
+            let pixels = PixelBuffer(width: dab.width, height: dab.height, fill: color)
+            layer.withRaster { $0.write(pixels, atDocument: dab.origin) }
+        }
+    }
+    func checkFrame() throws -> Int {
+        let capture = ViewportFrameCapture(profilesResidency: false)
+        compositor.benchmarkCapture = capture
+        defer { compositor.benchmarkCapture = nil }
+        let actual = try lodRead(compositor, document, target, dirty: dab)
+        let expected = try lodRead(Compositor(), document, target)
+        #expect(actual == expected)
+        return capture.checkpointRebuilds
+    }
+    paint(upper.id, RGBA(white: 0.5, a: 0.5))
+    #expect(try checkFrame() == 0)
+    // Revisit the opposite corner of the assembled plane, over white paper.
+    dab = IntRect(x: 32, y: 24, width: 16, height: 16)
+    paint(upper.id, RGBA(white: 0.2, a: 0.5))
+    #expect(try checkFrame() == 0)
+    // A changed lower tile invalidates both the assembled plane and its earlier pieces.
+    dab = crossing
+    paint(lower.id, .white)
+    _ = try checkFrame()
+    paint(upper.id, .clear)
+    #expect(try checkFrame() > 0)
+}
+
 @Test func wordMaskPaintInvalidatesTheLowerViewportCheckpoint() throws {
     let size = IntSize(width: 16, height: 16)
     let point = IntPoint(x: 7, y: 9)
@@ -201,6 +250,13 @@ private func lodRead(_ compositor: Compositor, _ document: Document, _ target: C
     let redImage = try lodRead(compositor, document, target)
     #expect(redImage.color(redImage.width - 1, redImage.height - 1) == red)
     let saved = try #require(context.displayOverview.cached(for: document))
+    let state = DisplayOverview.State(mode: document.colorMode, format: document.pixelFormat,
+        layers: DisplayLayerState.stack(RenderLayer.plan(document), light: document.globalLight))
+    #expect(state.mayMatch(document))
+    var faded = document
+    faded.updateLayer(paint.id) { $0.opacity = 0.5 }
+    #expect(state.mayMatch(faded))
+    #expect(context.displayOverview.cached(for: faded) == nil)
     let preview = try compositor.displayPreview(document, maxDimension: 512)
     #expect(preview.pixels.color(preview.pixels.width - 1, preview.pixels.height - 1) == red)
     #expect(preview.histogram.red[255] == preview.pixels.width * preview.pixels.height)
@@ -211,6 +267,12 @@ private func lodRead(_ compositor: Compositor, _ document: Document, _ target: C
                          atDocument: IntPoint(x: size.width - 1, y: size.height - 1))
         }
     }
+    #expect(!state.mayMatch(document))
+    #expect(context.displayOverview.cached(for: document) == nil)
+    var unselected = document
+    unselected.activeLayerID = nil
+    #expect(state.mayMatch(unselected))
+    #expect(context.displayOverview.cached(for: unselected) == nil)
     let updated = try lodRead(compositor, document, target)
     #expect(updated.color(updated.width - 1, updated.height - 1) == .black)
     let latest = try #require(context.displayOverview.cached(for: document))

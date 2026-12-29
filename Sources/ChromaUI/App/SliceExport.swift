@@ -77,6 +77,7 @@ enum SliceExport {
             if let reason = ImageOps.cropSizeRefusal(slice.rect.size) { throw IOError.writeFailed(reason) }
         }
         try format.validateSliceSizes(in: document, options: options)
+        let deep = try LayerTreeStack.needsWorker(document)
         let outputs = destinations(document.slices, baseName: baseName, format: format, in: folder)
         return try DocumentIO.withFixedDestinations(outputs.map(\.url)) {
             try outputs.map { slice, url in
@@ -87,7 +88,9 @@ enum SliceExport {
                     try DocumentIO.exportExact16Composite(source, document: document, format: format, options: options, to: url)
                     return url
                 }
-                var cropped = ImageOps.crop(document, to: slice.rect, deletePixels: false)
+                var cropped = try LayerTreeStack.run(ifNeeded: deep) {
+                    ImageOps.crop(document, to: slice.rect, deletePixels: false)
+                }
                 cropped.colorSamplers = []
                 cropped.slices = []
                 try DocumentActions.exportDocument(cropped, format: format, options: options, to: url)
@@ -160,6 +163,8 @@ enum SliceExport {
                 return
             }
             let targets = batch.targets(document, baseName: baseName, format: format, in: folder)
+            // The answer below covers what is there now.
+            let files = targets.map(FileRecord.init)
             let item = targets.count == 1 ? batch.singular : batch.plural
             let existing = targets.filter { FileManager.default.fileExists(atPath: $0.path) }
             if !existing.isEmpty {
@@ -176,13 +181,14 @@ enum SliceExport {
             s.app.preferences.share(in: &exportOptions)
             let options = exportOptions
             s.showMessage("Exporting \(targets.count) \(item)…")
+            let export = DocumentActions.export(from: s, to: targets, replacing: files, format: format) {
+                try batch.write(document, baseName: baseName, format: format, options: options, to: folder)
+            }
             Task {
-                let result = await DocumentActions.runExport(format: format) {
-                    try batch.write(document, baseName: baseName, format: format, options: options, to: folder)
-                }
-                switch result {
+                switch await export.value {
                 case .success(let urls):
                     s.showMessage("Exported \(urls.count) \(item) to “\(folder.lastPathComponent)”")
+                case .failure(is DocumentActions.WriteCancelled): s.showMessage("Not every \(batch.singular) was exported")
                 case .failure(let error):
                     let title = "Couldn't export the \(batch.plural)"
                     s.showMessage(title)

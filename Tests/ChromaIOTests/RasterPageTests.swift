@@ -142,6 +142,84 @@ import UniformTypeIdentifiers
         }
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func tiffLayerDepthHandlesInlineAndOffsetChannels(big: Bool, little: Bool) throws {
+        let width = big ? 8 : 4, countWidth = big ? 8 : 2
+        func bytes(_ value: Int, _ size: Int) -> [UInt8] {
+            withUnsafeBytes(of: little ? value.littleEndian : value.bigEndian) {
+                little ? Array($0.prefix(size)) : Array($0.suffix(size))
+            }
+        }
+        func depth(_ bits: [Int], samples: Int? = nil, format: Int? = nil, truncate: Bool = false) throws -> Int {
+            var data = Data(little ? [0x49, 0x49] : [0x4d, 0x4d])
+            data += bytes(big ? 43 : 42, 2)
+            if big { data += bytes(8, 2) + [0, 0] }
+            data += bytes(width * 2, width)
+            var fields = [(258, bits), (277, [samples ?? bits.count])]
+            if let format { fields.append((339, Array(repeating: format, count: bits.count))) }
+            data += bytes(fields.count, countWidth)
+            let payloadStart = data.count + fields.count * (4 + 2 * width) + width
+            var payload = Data()
+            for (tag, values) in fields {
+                data += bytes(tag, 2) + bytes(3, 2) + bytes(values.count, width)
+                let encoded = values.flatMap { bytes($0, 2) }
+                if encoded.count <= width {
+                    data += encoded + Array(repeating: 0, count: width - encoded.count)
+                } else {
+                    data += bytes(payloadStart + payload.count, width)
+                    payload += encoded
+                }
+            }
+            data += bytes(0, width)
+            data += payload
+            if truncate { data.removeLast() }
+            return try TIFFDirectory(data).layerDepth(in: data)
+        }
+        #expect(try depth([8]) == 8)
+        #expect(try depth([8, 8, 8]) == 8)
+        #expect(try depth([16, 16, 16]) == 16)
+        #expect(try depth([16, 16, 16, 16, 16], format: 1) == 16)
+        #expect(try depth([16, 16, 16], format: 3) == 32)
+        #expect(try depth([32, 32, 32], format: 3) == 32)
+        #expect(try depth([8, 8, 16]) == 32)
+        #expect(try depth([8], samples: 3) == 32)
+        #expect(try depth([8, 8, 8, 8, 8], truncate: true) == 32)
+    }
+
+    @Test(arguments: [8, 16])
+    func layerBudgetUsesFirstPagesChannelDepth(depth: Int) throws {
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("pages.tiff")
+            let context = try #require(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: depth, bytesPerRow: 0,
+                space: ColorProfile.sRGB.cgColorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            let image = try #require(context.makeImage())
+            var data = try tiff(Array(repeating: image, count: 13))
+            // Only change the directory. The twelve large pages have no matching pixel data to decode.
+            let pages = try #require(try TIFFDirectory.pages(in: data, type: UTType.tiff.identifier as CFString))
+            for page in pages.dropLast() {
+                for field in page.fields {
+                    let tag = RasterICC.number(data, field, 2, little: page.little)
+                    guard tag == 256 || tag == 257 else { continue }
+                    let bytes = RasterICC.number(data, field + 2, 2, little: page.little) == 3 ? 2 : 4
+                    let start = field + 4 + page.width
+                    data.replaceSubrange(start..<start + bytes, with: page.bytes(4096, count: bytes))
+                }
+            }
+            try data.write(to: url)
+            let inventory = try #require(try RasterPages.inspect(url))
+            #expect(inventory.pages.count == 13)
+            if depth == 16 {
+                #expect(throws: PageSelectionError.self) { try inventory.layerCanvasSize() }
+            } else {
+                #expect(try inventory.layerCanvasSize() == IntSize(width: 4096, height: 4096))
+            }
+            // The small final page can still be opened independently.
+            let last = try RasterPages.Reader(inventory).read(12)
+            #expect(last.size == IntSize(width: 8, height: 8))
+            #expect(last.bitDepth.rawValue == depth)
+        }
+    }
+
     @Test func layerBudgetUsesMetadataBeforeDecode() throws {
         try withIOTestDirectory { directory in
             let first = directory.appendingPathComponent("first.tiff")

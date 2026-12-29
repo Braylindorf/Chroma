@@ -1,6 +1,9 @@
 /// An 8-bit single-channel image used for selections and byte layer masks. Row-major, top row first.
 /// 0 = unselected / hidden, 255 = selected / revealed.
 public struct GrayBuffer: Sendable, Equatable {
+    /// Dense selections and layer masks must fit in a single native plane, at their stored depth.
+    @TaskLocal package static var maximumMaskBytes = 1 << 30
+
     public private(set) var width: Int
     public private(set) var height: Int
     public var data: [UInt8]
@@ -27,37 +30,29 @@ public struct GrayBuffer: Sendable, Equatable {
     @inline(__always) public func value(_ x: Int, _ y: Int) -> Float { Float(self[x, y]) / 255 }
 
     /// Tight bounds of non-zero values, or nil if all zero.
-    public func nonZeroBounds() -> IntRect? {
-        var x0 = Int.max, y0 = Int.max, x1 = Int.min, y1 = Int.min
-        data.withUnsafeBufferPointer { p in
-            for y in 0..<height {
-                let row = y * width
-                var any = false
-                for x in 0..<width where p[row + x] != 0 {
-                    if x < x0 { x0 = x }; if x > x1 { x1 = x }; any = true
-                }
-                if any { if y < y0 { y0 = y }; y1 = y }
-            }
-        }
-        return x1 < x0 ? nil : IntRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1)
-    }
+    public func nonZeroBounds() -> IntRect? { nonZeroBounds(in: bounds) }
 
-    /// Tight bounds of non-zero values inside `rect`, or nil if they are all zero there.
+    /// Tight bounds of non-zero values inside `rect`, or nil if they are all zero there. Looks inward from the edges, so
+    /// what lies between them isn't read.
     public func nonZeroBounds(in rect: IntRect) -> IntRect? {
         let r = rect.intersection(bounds)
         guard !r.isEmpty else { return nil }
-        var x0 = Int.max, y0 = Int.max, x1 = Int.min, y1 = Int.min
-        data.withUnsafeBufferPointer { p in
-            for y in r.minY..<r.maxY {
-                let row = y * width
-                var any = false
-                for x in r.minX..<r.maxX where p[row + x] != 0 {
-                    if x < x0 { x0 = x }; if x > x1 { x1 = x }; any = true
-                }
-                if any { if y < y0 { y0 = y }; y1 = y }
+        return data.withUnsafeBufferPointer { p in
+            func isEmpty(_ y: Int) -> Bool {
+                var bits: UInt8 = 0
+                for i in (y * width + r.minX)..<(y * width + r.maxX) { bits |= p[i] }
+                return bits == 0
             }
+            guard let top = (r.minY..<r.maxY).first(where: { !isEmpty($0) }),
+                  let bottom = (top..<r.maxY).last(where: { !isEmpty($0) }) else { return nil }
+            var left = r.maxX, right = r.minX - 1
+            for y in top...bottom {
+                let row = y * width
+                if let x = (r.minX..<left).first(where: { p[row + $0] != 0 }) { left = x }
+                if let x = ((right + 1)..<r.maxX).last(where: { p[row + $0] != 0 }) { right = x }
+            }
+            return IntRect(x: left, y: top, width: right - left + 1, height: bottom - top + 1)
         }
-        return x1 < x0 ? nil : IntRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1)
     }
 
     public func cropped(to rect: IntRect, outside: UInt8 = 0) -> GrayBuffer {

@@ -88,11 +88,14 @@ to three shards run in parallel. To reproduce CI locally, run the following in a
   `CHROMA_SHADERS_DIR` lets both the test processes and `scripts/bundle.sh` load that verified library instead of
   compiling Metal sources repeatedly. `MetalContext` also caches the loaded `MTLLibrary` per device and source digest
   within each process.
-- **Run selected groups** with `scripts/ci-test.sh unit-core integration-S` after building. Unit targets (`unit-core`,
-  `unit-render`, `unit-tools`, `unit-io`) and integration shards (`integration-AB`, `integration-CM`,
-  `integration-C-other`, `integration-D`, `integration-E`, `integration-F-I`, `integration-J-M`, `integration-NOQR`,
-  `integration-Pa-e`, `integration-P-other`, `integration-S`, `integration-T`, `integration-rest`) launch directly
-  through `swiftpm-testing-helper` when available to skip per-shard SwiftPM startup overhead.
+- **Run selected parts** with `scripts/ci-test.sh unit-core geometry-A-P` after building. The parts are the unit targets
+  (`unit-core`, `unit-render`, `unit-tools`, `unit-io`), `document`, `integration`, and larger targets divided by the first
+  letter of the suite: `interface-A-D`, `interface-E-N`, `interface-O-R`, `interface-rest`, `geometry-A-P`,
+  `geometry-rest`, `painting-A-G` and `painting-rest`. A new test target needs a part; `scripts/check-ci-test.sh` fails
+  without one. Parts launch directly through `swiftpm-testing-helper` when available to skip SwiftPM startup.
+  Within `document`, `unit-render` and `interface-E-N`, tests run one at a time. This keeps simulated
+  disk stalls from occupying all Swift workers and lets the main actor deliver canvas frames and
+  field previews. The parts can still overlap, and each test exercises its own concurrent operations.
   Each part must report a successful, nonempty run for its target.
   `app` runs `scripts/bundle.sh`. The GitHub job summary lists elapsed seconds for each part. The test processes
   bypass the SwiftPM lock to read the built debug tests while the app builds in release. Keep other builds out
@@ -112,13 +115,30 @@ to three shards run in parallel. To reproduce CI locally, run the following in a
 | `ChromaToolsTests` | One tool or operation with controlled input, through a small mock `ToolContext` | `PaintTestSupport.swift`, `SelectionTestSupport.swift`, `VectorTestSupport.swift` |
 | `ChromaRenderTests` | Shader compilation, CPU/GPU parity, incremental against fresh frames, level of detail, layer-effect chunk seams, Float32, native-ink display accuracy, Metal 4 against the classic queue | `ChromaRenderTests.swift` (the shader smoke test), `Metal4ParityTests.swift`, `CMYKDisplayTests.swift`, `ICCDisplayParityTests.swift` |
 | `ChromaIOTests` | Round trips, old `.chroma` versions, corrupt input, PSD containers and plates, TIFF, banded export | `NativeDocumentTests.swift`, `NativeV12Tests.swift`, `CMYKPSDPlateTests.swift` |
-| `ChromaIntegrationTests` | The real `EditorSession` with real tools, engines, file formats and AppKit views; the tool harnesses; the resource gate, integration benchmarks and UI snapshots | `EditingWorkflowTests.swift` |
+| `ChromaInterfaceTests` | Panels, the dock, dialogs, menus, shortcuts, the options bar, Settings, the start window, accessibility and UI snapshots | `PropertiesPanelTests.swift`, `OptionsBarAgreementTests.swift` |
+| `ChromaGeometryTests` | Shapes, paths, vector masks, type, Move, Free Transform, Warp, artboards and annotations | `PathWorkflowTests.swift`, `ArtboardWorkflowTests.swift` |
+| `ChromaPaintingTests` | Brushes, fills, gradients, patterns, adjustments, selections, masks, the canvas and layer commands | `BrushWorkflowTests.swift`, `SelectionToolInterleavingTests.swift` |
+| `ChromaDocumentTests` | Opening, saving, exporting and printing, color modes and profiles, exact 16-bit and Float32 storage, native CMYK | `FileRoundTripRegressionTests.swift`, `ColorModeWorkflowTests.swift` |
+| `ChromaIntegrationTests` | Workflows that cross those areas, the tool harnesses, adversarial suites, the resource gate and integration benchmarks | `EditingWorkflowTests.swift` |
+
+The last five drive the real `EditorSession` with real tools, engines, file formats and AppKit views. After a change in
+`ChromaUI`, build and run only the one that covers it, and the others before the change is done:
+
+```sh
+scripts/build-lock.sh swift build --product ChromaGeometryTests
+swift test --skip-build --test-product ChromaGeometryTests --filter PathWorkflowTests
+```
+
+A filter that matches nothing still succeeds, so check that the summary counts the tests you meant to run.
+`ChromaTestSupport` is a regular target with the helpers they share, such as `HostedPanel`, `eventually` and
+`TestDefaults`. Import it with `@testable`. A change there recompiles all five, so keep a helper that one area uses in
+that area's target. It must hold no tests: they would run again in every target that links it.
 
 Rules of thumb:
 
 - **A new workflow test** builds a small deterministic `Document`, makes a local `AppModel` and
   `EditorSession`, drives the normal tool or command, and asserts the final pixels or model **and** undo/redo
-  (or save/open). `ChromaIntegrationTests` imports `ChromaUI` with `@testable`.
+  (or save/open). These targets import `ChromaUI` with `@testable`.
 - **A tool that holds state across events** also gets an interleaving test: a command run mid-gesture and
   while the tool is pending. Use the harnesses below rather than a new one.
 - **An encoder and its decoder can share a mistake.** For a file format, assert bytes or use an independently
@@ -152,6 +172,9 @@ A case the torture matrix cannot pass yet is listed in `TortureKnownIssues` with
 `withKnownIssue`, so the suite stays green. When a fix makes a listed case pass, the suite fails with "known
 issue was not recorded": delete the entry in the same change. Add an entry only for a failure that cannot be
 fixed in the change that finds it. `ToolTortureTiming` enforces a 1 ms drag p95 budget for every tool.
+For Crop, its finish metric times Return with overlay updates. The harness drains submitted work
+after timing. The separate `tools_crop_commit_ms` metric in `BenchSelectionTools` measures the
+synchronous commit including clipping.
 
 ## Measuring
 
@@ -196,8 +219,9 @@ fixed in the change that finds it. `ToolTortureTiming` enforces a 1 ms drag p95 
 | `scripts/probe.sh <out-dir> [label] [KEY=VALUE …]` | The responsiveness probe in a fresh release app with bundle ID `com.bsuite.chroma.probe`. Writes `<out-dir>/probe-<label>.txt`. |
 | `scripts/energy.sh <pid> <seconds> [label]` | CPU energy, core mix and wakeups of one process you own (kernel per-task counters, no sudo). |
 | `scripts/bench-lock.sh <command…>` | Runs a command under the machine-wide measurement lock (`/tmp/chroma-bench.lock`). |
+| `scripts/build-lock.sh <command…>` | Runs a build under the machine-wide build lock (`/tmp/chroma-build.lock`), so worktrees compile the targets that drive `EditorSession` one at a time. Wrap the build only, then test with `--skip-build`. |
 | `scripts/ci-test.sh [part…]` | Runs the built tests in balanced parts and builds the app, as CI does. Up to `CHROMA_TEST_JOBS` parts run at once (default 3; capped to 2 while `app` compiles). After `CHROMA_TEST_SILENCE` seconds without test output (default 300, fixed at 900 for `app`) it lists unfinished tests, samples the process and fails that part. See [Continuous integration](#continuous-integration). |
-| `scripts/check-ci-test.sh` | Checks the CI runner with stand-in commands, including partial results, failed processes and silence. |
+| `scripts/check-ci-test.sh` | Checks the CI runner with stand-in commands, including partial results, failed processes and silence, and that its parts cover every test target. |
 
 The debug-only shell walkthrough is `CHROMA_SELFTEST=<dir> build/Chroma.app/Contents/MacOS/Chroma` on a bundle
 built with `scripts/bundle.sh debug`. It posts synthetic input, so the instance must be yours and frontmost.
@@ -221,17 +245,36 @@ Ordinary runs use the defaults below. A variable marked *presence* is on when se
 | `CHROMA_BUNDLE_JOBS=<N>` | Caps `swift build --jobs` inside `scripts/bundle.sh` (default `2` when `scripts/ci-test.sh` overlaps `app` with a test shard). |
 | `CHROMA_BUNDLE_SCRATCH_PATH=<dir>` | Passes `--scratch-path <dir>` to `swift build` inside `scripts/bundle.sh` (CI sets `.build-release` so release packaging keeps its own incremental build state separate from `.build`). |
 | `CHROMA_CANVAS_REDUCED_QUALITY` | `1` forces the reduced-quality preview policy on; any other value forces it off; unset follows thermal state and Low Power Mode. |
+| `CHROMA_PAINT_OVERLAP=1` | Opt in to [overlapping drawable acquisition with queued paint](architecture/rendering.md#display-pacing-and-power). Unset by default. Compare with `scripts/probe.sh /tmp/chroma-paint overlap CHROMA_PAINT_OVERLAP=1 CHROMA_PROBE_ONLY=stroke,edges,pan` and the same command with a different label and the flag set to `0`. |
 | `CHROMA_SELFTEST=<dir>` | Debug builds: runs the shell walkthrough and logs `PASS`/`FAIL` to `<dir>/selftest.log`. |
 
 ### Responsiveness probe (`scripts/probe.sh` passes `KEY=VALUE` arguments through)
 
+The stroke and pan scenarios measure from each batch's latest productive input to the first
+matching positive drawable display time. `stroke_latency` covers dragging. The first dab and
+release have separate readings. Curve smoothing can leave the newest finalized vertex one
+event behind the drag that produced it. A redraw without input counts toward displayed frames
+only. `stroke_dropped` and `pan_dropped` count tagged drawables with zero presentation time.
+Earlier probe versions measured command submission, so their latency readings are not comparable.
+
+The opt-in `hold` scenario sends one drag and records the 350 ms before release, including any
+provisional segment. For endpoint timing use `CHROMA_PROBE_ONLY=edges`. Check for
+`edges_committed=24`. Each press stands alone for 120 ms. Twelve strokes lift at the last
+drag position after 50 ms, alternating with twelve that move 12 more points on release after
+one 120 Hz input interval. `edges_first_dab`, `edges_stationary_release` and `edges_moving_release`
+each report `_to_canvas` from the event to its first paint invalidation, `_latency` from
+the event to its first matching display, `_dropped` for events with only zero-time callbacks
+and `_missing` for events without matching callbacks. An event can share
+a batch with later input or leave the displayed pixels unchanged. Neither a later drag nor
+a history commit supplies a missing display time.
+
 | Variable | Effect |
 | --- | --- |
 | `CHROMA_PROBE=<dir>`, `CHROMA_PROBE_LABEL` | Set by the script: output directory and label (default `run`). |
-| `CHROMA_PROBE_ONLY=a,b` | Scenarios to run: `idle` `hover` `stroke` `commits` `select` `slider` `pan` `zoom` `ants` `hud`; `snap` and `colors` run only when named. |
+| `CHROMA_PROBE_ONLY=a,b` | Selects `idle`, `hover`, `stroke`, `commits`, `select`, `slider`, `pan`, `zoom`, `ants` or `hud`. The `hold`, `edges`, `snap` and `colors` scenarios run only when named. |
 | `CHROMA_PROBE_COLORS=a,b` | Catalog profile IDs for `colors` (default `rgb.1998,rgb.prophoto,gray.gain-20`): one document each with a saturated color painted beside a shape filled with it, holding the Rectangle and Gradient tools while it reports `colors_snap_<id>_<tool>=<window number>` for `screencapture -l`. Compare the chips, wells, picker and gradient preview with the painted canvas in light and dark (`CHROMA_APPEARANCE`). |
 | `CHROMA_PROBE_REPEAT=N` | Repeats the scenario set (default 1). |
-| `CHROMA_PROBE_BRUSH=<px>` | Brush diameter for `stroke` (default 80). |
+| `CHROMA_PROBE_BRUSH=<px>` | Brush diameter for `stroke`, `hold` and `edges` (default 80). |
 | `CHROMA_PROBE_DELAY`, `CHROMA_PROBE_EARLY_DELAY` | Seconds to wait before the scenarios, or before the document is created (time to attach a profiler). |
 | `CHROMA_PROBE_RUNLOOP`, `CHROMA_PROBE_BISECT`, `CHROMA_PROBE_SNAP_LAYERS` | *Presence.* Idle run-loop dump, panel bisection, populated Layers snapshot. `CHROMA_PROBE_SNAP_WAIT` is the snapshot hold in seconds (default 8, also each `colors` hold). |
 
@@ -267,6 +310,13 @@ Ordinary runs use the defaults below. A variable marked *presence* is on when se
 | `CHROMA_TORTURE_TIMING=1\|large\|complex` | `ToolTortureTiming` and `ToolInvariantSweepTests/mainThreadEventCostOn4000x3000`: main-thread cost per event for every tool. `CHROMA_TORTURE_TOOLS=a,b` limits the tools; `CHROMA_TORTURE_TIMING_OUT=<file.md>` also writes the table. |
 | `CHROMA_BENCH_LOCK`, `CHROMA_BENCH_LOCKED` | Lock-file override, and the marker `bench-lock.sh` sets for nested calls. Do not set `CHROMA_BENCH_LOCKED` by hand: it skips the lock. |
 
+### Builds
+
+| Variable | Effect |
+| --- | --- |
+| `CHROMA_FAST_TESTS=1` | Optimizes `ChromaCore`, `ChromaIO`, `ChromaRender` and `ChromaTools` in debug builds. See [Continuous integration](#continuous-integration). |
+| `CHROMA_BUILD_LOCK`, `CHROMA_BUILD_LOCKED` | Lock-file override, and the marker `build-lock.sh` sets for nested calls. Do not set `CHROMA_BUILD_LOCKED` by hand: it skips the lock. |
+
 ### Diagnostics and snapshots
 
 | Variable | Effect |
@@ -274,7 +324,7 @@ Ordinary runs use the defaults below. A variable marked *presence* is on when se
 | `CHROMA_PSD_CORPUS=<dir>` | PSD, TIFF and PNG files from another checkout for `PSDCorpusTests`; its sibling `psd-lab` feeds the Lab tests (see [PSD and Lab files](#psd-and-lab-files)). |
 | `CHROMA_TORTURE_DUMP=<path-prefix>` | Writes every torture violation, known or not, to `<prefix>.<test>-<tool>.tsv`. |
 | `CHROMA_TORTURE_PROFILE` | *Presence.* Prints each torture case's wall time. |
-| `CHROMA_PANEL_SNAPSHOTS=<dir>` | PNGs of the dock, Properties, the Paths panel and its dialogs, and overlays in light and dark (`swift test --filter PanelSnapshots`, `PropertiesSnapshots`, `PathsPanelSnapshots`, `OverlaySnapshots`). `CHROMA_PANEL_SNAPSHOTS_LABEL` names the dock and Properties files. |
+| `CHROMA_PANEL_SNAPSHOTS=<dir>` | PNGs of the dock, Properties, Layer Style, the Paths panel and its dialogs, and overlays in light and dark (`swift test --filter PanelSnapshots`, `PropertiesSnapshots`, `LayerStyleSnapshots`, `PathsPanelSnapshots`, `OverlaySnapshots`). `CHROMA_PANEL_SNAPSHOTS_LABEL` names the dock and Properties files. |
 | `CHROMA_START_SNAPSHOTS=<dir>` | Light and dark PNGs of Home at desktop and minimum sizes, an empty library, Templates, Recent, projects and File ▸ New (`--filter StartSnapshots`). |
 | `CHROMA_PROFILE_SNAPSHOTS=<dir>` | PNGs of the profile lists, Assign and Convert to Profile, Color Settings and New Document in Grayscale, light and dark (`--filter ProfileSnapshots`). |
 | `CHROMA_DOCK_SNAPSHOTS=<dir>` | PNGs from `DockWorkspaceTests` (`--filter dockVisualSnapshots`). |

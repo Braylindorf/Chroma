@@ -13,6 +13,12 @@ public extension Document {
     }
 
     private func rasterizingInks(only ids: Set<LayerID>?, paperMatte: Bool, region: IntRect?) throws -> CMYKRaster {
+        try LayerTreeStack.run(ifNeeded: LayerTreeStack.needsWorker(self)) {
+            try planAndMergeInks(only: ids, paperMatte: paperMatte, region: region)
+        }
+    }
+
+    private func planAndMergeInks(only ids: Set<LayerID>?, paperMatte: Bool, region: IntRect?) throws -> CMYKRaster {
         try validateInkStack()
         guard let format = inkFormat else { throw CMYKDocumentError.mixedStorage }
         let selected: [Layer]
@@ -124,9 +130,7 @@ public extension Document {
         guard let layer = layer(id) else { return }
         guard layer.inkRaster != nil else { throw CMYKDocumentError.unsupportedLayer(layer.name) }
         guard let mask = layer.mask else { return }
-        guard !layer.locks.contains(.pixels), !layer.locks.contains(.transparency) else {
-            throw CMYKDocumentError.lockedMaskApplication
-        }
+        guard !layer.locks.preventsCoverageChange else { throw CMYKDocumentError.lockedMaskApplication }
         updateLayer(id) {
             $0.withInks { $0.applyPixelMask(mask) }
             $0.mask = nil

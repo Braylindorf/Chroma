@@ -1,11 +1,27 @@
 import ChromaCore
-import ChromaTools
+@testable import ChromaTools
 import CoreGraphics
 import Testing
 
 @MainActor
 @Suite struct SelectionGestureTests {
     private let canvas = IntSize(width: 80, height: 60)
+
+    @Test(arguments: [ToolID.rectangularMarquee, .singleRowMarquee, .lasso, .selectionBrush,
+                      .magicWand, .quickSelection, .objectSelection, .patch, .contentAwareMove])
+    func oversizedCanvasRefusesDenseToolSelections(_ id: ToolID) {
+        let ctx = SelectionTestContext(Document(size: canvas, background: nil))
+        let tool = ctx.tool(for: id)
+        GrayBuffer.$maximumMaskBytes.withValue(1024) {
+            tool.mouseDown(pointer(2, 2), ctx)
+            tool.mouseDragged(pointer(8, 2), ctx)
+            tool.mouseDragged(pointer(8, 8), ctx)
+            tool.mouseUp(pointer(2, 8), ctx)
+            #expect(ctx.messages.last?.contains("too large for a selection") == true)
+            #expect(ctx.commits.isEmpty && ctx.document.selection == nil)
+            #expect(!tool.hasPendingState)
+        }
+    }
 
     /// Keys held at the press say how to combine. They shape the marquee once they are let go and pressed again.
     @Test func marqueeKeysCombineFirstAndShapeWhenPressedAgain() {

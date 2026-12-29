@@ -18,6 +18,7 @@ extension EditorSession {
         guard destination.isValid(in: document), let id = destination.layer,
               let format = document.inkFormat, let layer = document.layer(id), layer.canPaint, document.isEffectivelyVisible(id),
               layer.inkRaster != nil, destination.target == .pixels else { showMessage("Choose an unlocked CMYK pixel layer."); return }
+        guard opacity > 0 else { return }
         let locked = preserveTransparency || layer.locks.contains(.transparency)
         let selection = destination.selection
         let rect = (selection?.bounds ?? document.bounds).intersection(document.bounds)
@@ -99,7 +100,7 @@ extension EditorSession {
             catch { showMessage(error.localizedDescription) }
             return nil
         }
-        return prepareConversion(imageTransfer: imageTransfer, prepare: prepare, publish: { session, output in
+        return prepareConversion(action, imageTransfer: imageTransfer, prepare: prepare, publish: { session, output in
             let (converted, message) = output
             if flattenedCopy { session.app.adopt(converted, name: session.displayName + " CMYK").markNeverSaved() }
             else {
@@ -112,12 +113,12 @@ extension EditorSession {
 
     /// Uses the transfer command boundary when publishing has a clipboard side effect or can be a no-op.
     @discardableResult
-    func prepareImageEdit<Output: Sendable>(prepare: @escaping @Sendable (Document) throws -> Output,
+    func prepareImageEdit<Output: Sendable>(_ action: String, prepare: @escaping @Sendable (Document) throws -> Output,
                                              publish: @escaping (EditorSession, Output) throws -> Void) -> Task<Void, Never>? {
-        prepareConversion(imageTransfer: true, prepare: prepare, publish: publish)
+        prepareConversion(action, imageTransfer: true, prepare: prepare, publish: publish)
     }
 
-    private func prepareConversion<Output: Sendable>(imageTransfer: Bool, prepare: @escaping @Sendable (Document) throws -> Output,
+    private func prepareConversion<Output: Sendable>(_ action: String, imageTransfer: Bool, prepare: @escaping @Sendable (Document) throws -> Output,
                                                        publish: @escaping (EditorSession, Output) throws -> Void,
                                                        onUnsupportedLayer: ((String) -> Void)? = nil) -> Task<Void, Never>? {
         guard !isConvertingMode else { return nil }
@@ -130,13 +131,12 @@ extension EditorSession {
         let revision = documentRevision
         let worker = Task.detached(priority: .userInitiated) { try prepare(original) }
         inkConversion = { worker.cancel() }
-        return Task { [weak self] in
+        let id = UUID()
+        let task = Task { [weak self] in
             let result = await worker.result
-            guard let self else { return }
+            guard let self, runningEdit?.id == id else { return }
             afterPendingToolEdits { [self] in
-                isConvertingMode = false
-                isTransferringImage = false
-                inkConversion = nil
+                endRunningEdit()
                 guard !worker.isCancelled else { return }
                 guard documentRevision == revision, !isPreviewing else {
                     showMessage("The document changed during conversion. Its current edits were kept.")
@@ -149,11 +149,35 @@ extension EditorSession {
                 } catch { showMessage(error.localizedDescription) }
             }
         }
+        runningEdit = RunningEdit(id: id, name: action, task: task)
+        return task
     }
 
     func cancelInkConversion() {
         if let inkConversion { inkConversion() } else { isConvertingMode = false }
     }
+
+    func endRunningEdit() {
+        runningEdit = nil
+        inkConversion = nil
+        isConvertingMode = false
+        isTransferringImage = false
+    }
+
+    /// Lets go of the running edit without waiting for its worker, which a slow or unreachable file can hold for good.
+    /// Whatever the worker still returns is dropped.
+    func stopRunningEdit() {
+        inkConversion?()
+        endRunningEdit()
+    }
+}
+
+/// An edit on a worker. It is over when `task` ends, after its result was published or refused.
+struct RunningEdit {
+    let id: UUID
+    /// The command as the person knows it, such as Place.
+    let name: String
+    let task: Task<Void, Never>
 }
 
 extension EditorSession {

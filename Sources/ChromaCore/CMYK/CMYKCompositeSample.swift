@@ -57,7 +57,8 @@ public extension Document {
             guard value.alpha <= format.maximum, value.ink.max() <= format.maximum else { throw CMYKDocumentError.mixedStorage }
         }
         for layer in allLayers {
-            guard layer.artboard == nil, layer.style?.isEmpty != false,
+            guard layer.artboard == nil, layer.style?.isEmpty != false, layer.knockout == .none,
+                  layer.transparencyShapesLayer, layer.blendsClippedLayersAsGroup, !layer.blendsInteriorEffectsAsGroup,
                   layer.opacity.isFinite, (0...1).contains(layer.opacity),
                   layer.fillOpacity.isFinite, (0...1).contains(layer.fillOpacity)
             else { throw CMYKDocumentError.unsupportedLayer(layer.name) }
@@ -84,28 +85,56 @@ public extension Document {
 
     internal static func inkRow(_ layers: [Layer], at origin: IntPoint, width: Int, word: Bool) -> [AssociatedInks] {
         guard width > 0 else { return [] }
-        func row(_ layers: [Layer]) -> [AssociatedInks] {
-            var output = Array(repeating: AssociatedInks(), count: width)
-            var start = 0
-            while start < layers.count {
-                let run = Layer.clippingRun(in: layers, startingAt: start)
-                start = run.upperBound
-                let base = layers[run.lowerBound]
-                guard base.contributesInks else { continue }
-                let clips = layers[run.dropFirst()].filter(\.contributesInks)
-                if clips.isEmpty {
-                    draw(base, into: &output, clipped: false)
+        // A channel encoder can ask for a row on any dispatch thread. Keep unfinished
+        // group rows here instead of retaining a pair of call frames for each ancestor.
+        struct Row {
+            let layers: [Layer]
+            var output: [AssociatedInks]
+            var chain: [AssociatedInks] = []
+            var run = 0..<0
+            var index = 0
+        }
+        let clear = Array(repeating: AssociatedInks(), count: width)
+        var row = Row(layers: layers, output: clear)
+        var parents: [Row] = []
+        while true {
+            let group: [AssociatedInks]?
+            if row.index == row.layers.count {
+                guard let parent = parents.popLast() else { return row.output }
+                group = row.output
+                row = parent
+            } else {
+                if row.index == row.run.upperBound {
+                    row.run = Layer.clippingRun(in: row.layers, startingAt: row.index)
+                    guard row.layers[row.index].contributesInks else {
+                        row.index = row.run.upperBound
+                        continue
+                    }
+                    if row.run.count > 1 { row.chain = clear }
+                }
+                if row.layers[row.index].contributesInks, let children = row.layers[row.index].children {
+                    parents.append(row)
+                    row = Row(layers: children, output: clear)
+                    continue
+                }
+                group = nil
+            }
+            let layer = row.layers[row.index]
+            if layer.contributesInks {
+                if row.chain.isEmpty {
+                    draw(layer, group: group, into: &row.output, clipped: false)
                 } else {
-                    var chain = Array(repeating: AssociatedInks(), count: width)
-                    draw(base, into: &chain, clipped: false)
-                    for clip in clips { draw(clip, into: &chain, clipped: true) }
-                    for x in 0..<width { output[x].composite(chain[x], opacity: 1) }
+                    draw(layer, group: group, into: &row.chain, clipped: row.index != row.run.lowerBound)
                 }
             }
-            return output
+            row.index += 1
+            if row.index == row.run.upperBound, !row.chain.isEmpty {
+                for x in 0..<width { row.output[x].composite(row.chain[x], opacity: 1) }
+                row.chain = []
+            }
         }
 
-        func draw(_ layer: Layer, into output: inout [AssociatedInks], clipped: Bool) {
+        func draw(_ layer: Layer, group: [AssociatedInks]?, into output: inout [AssociatedInks], clipped: Bool) {
             let opacity = layer.opacity * layer.fillOpacity
             let coverage = LayerCoverage(layer)
             func blend(_ source: AssociatedInks, at x: Int) {
@@ -113,9 +142,8 @@ public extension Document {
                 if clipped { output[x].compositeClip(source, opacity: strength) }
                 else { output[x].composite(source, opacity: strength) }
             }
-            if let group = layer.children {
+            if let source = group {
                 // Normal source-over is associative, so pass-through ink groups can isolate too.
-                let source = row(group)
                 for x in 0..<width { blend(source[x], at: x) }
             } else if let raster = layer.inkRaster {
                 let local = origin - raster.offset
@@ -137,7 +165,6 @@ public extension Document {
                 }
             }
         }
-        return row(layers)
     }
 }
 

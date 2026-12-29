@@ -15,47 +15,50 @@ if [[ -z "${CHROMA_SHADERS_DIR:-}" && -f "$PWD/.build/chroma-shaders/ChromaShade
   export CHROMA_SHADERS_DIR="$PWD/.build/chroma-shaders"
 fi
 
-# Start long parts early. Filters partition every possible suite name with zero gaps or overlaps.
+# Start long parts early. Each part runs one test target, or the suites in it whose names begin with its letters.
+# The parts of a target cover every possible suite name once.
 ORDER=(
   app
-  integration-D
-  integration-Pa-e
-  integration-F-I
-  integration-S
-  integration-T
-  integration-rest
-  integration-P-other
-  integration-C-other
-  integration-AB
-  integration-J-M
-  unit-tools
+  interface-A-D
+  geometry-rest
   unit-render
+  document
+  interface-rest
+  painting-A-G
+  geometry-A-P
+  painting-rest
+  interface-O-R
+  interface-E-N
+  unit-tools
   unit-io
-  integration-E
-  integration-CM
-  integration-NOQR
+  integration
   unit-core
 )
-typeset -A FILTER=(
-  integration-AB '[AB]'
-  integration-CM 'CM'
-  integration-C-other 'C([^M]|$)'
-  integration-D 'D'
-  integration-E 'E'
-  integration-F-I '[F-I]'
-  integration-J-M '[J-M]'
-  integration-NOQR '[NOQR]'
-  integration-Pa-e 'P[a-e]'
-  integration-P-other 'P([^a-e]|$)'
-  integration-S 'S'
-  integration-T 'T'
-  integration-rest '[^A-T]'
-)
-typeset -A UNIT_TARGET=(
+typeset -A TARGET=(
+  interface-A-D ChromaInterfaceTests
+  interface-E-N ChromaInterfaceTests
+  interface-O-R ChromaInterfaceTests
+  interface-rest ChromaInterfaceTests
+  geometry-A-P ChromaGeometryTests
+  geometry-rest ChromaGeometryTests
+  painting-A-G ChromaPaintingTests
+  painting-rest ChromaPaintingTests
+  document ChromaDocumentTests
+  integration ChromaIntegrationTests
   unit-core ChromaCoreTests
   unit-render ChromaRenderTests
   unit-tools ChromaToolsTests
   unit-io ChromaIOTests
+)
+typeset -A FILTER=(
+  interface-A-D '[A-D]'
+  interface-E-N '[E-N]'
+  interface-O-R '[O-R]'
+  interface-rest '[^A-R]'
+  geometry-A-P '[A-P]'
+  geometry-rest '[^A-P]'
+  painting-A-G '[A-G]'
+  painting-rest '[^A-G]'
 )
 
 # Launch built test bundles directly through swiftpm-testing-helper when available to skip
@@ -82,7 +85,7 @@ typeset -aU QUEUE
 QUEUE=("$@")
 (( $# )) || QUEUE=($ORDER)
 for name in $QUEUE; do
-  if [[ $name != app && -z ${FILTER[$name]:-} && -z ${UNIT_TARGET[$name]:-} ]]; then
+  if [[ $name != app && -z ${TARGET[$name]:-} ]]; then
     echo "Unknown part '$name'. Choose from: $ORDER" >&2
     exit 2
   fi
@@ -167,22 +170,21 @@ start() {
         cmd=(scripts/bundle.sh)
       fi
       ;;
-    unit-*)
-      local target="${UNIT_TARGET[$name]}"
+    *)
+      local target="${TARGET[$name]}" filter="${FILTER[$name]:-}"
       local bundle="$BIN_DIR/${target}.xctest/Contents/MacOS/${target}"
       if [[ -n "$HELPER" && -x "$bundle" ]]; then
         cmd=(env "DYLD_FRAMEWORK_PATH=$HELPER_DYLD_FRAMEWORKS" "DYLD_LIBRARY_PATH=$HELPER_DYLD_LIBS" "$HELPER" --test-bundle-path "$bundle" "$bundle" --testing-library swift-testing)
+        [[ -z "$filter" ]] || cmd+=(--filter "^${target}\.${filter}")
       else
-        cmd+=(--filter "^${target}\.")
+        cmd+=(--filter "^${target}\.${filter}")
       fi
-      ;;
-    *)
-      local bundle="$BIN_DIR/ChromaIntegrationTests.xctest/Contents/MacOS/ChromaIntegrationTests"
-      if [[ -n "$HELPER" && -x "$bundle" ]]; then
-        cmd=(env "DYLD_FRAMEWORK_PATH=$HELPER_DYLD_FRAMEWORKS" "DYLD_LIBRARY_PATH=$HELPER_DYLD_LIBS" "$HELPER" --test-bundle-path "$bundle" "$bundle" --testing-library swift-testing --filter "^ChromaIntegrationTests\.${FILTER[$name]}")
-      else
-        cmd+=(--filter "^ChromaIntegrationTests\.${FILTER[$name]}")
-      fi
+      # Document tests can each block a Swift worker on a simulated disk wait. The paint and
+      # field-editing tests need their main actor to deliver frames and preview updates.
+      # Keep concurrency inside each test and across processes, but isolate these cases.
+      case "$name" in
+        document|unit-render|interface-E-N) cmd+=(--no-parallel) ;;
+      esac
       ;;
   esac
   : > "$log" || exit 1

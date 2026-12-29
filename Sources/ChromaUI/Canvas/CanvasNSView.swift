@@ -46,6 +46,8 @@ public final class CanvasNSView: MTKView, CanvasHosting {
     private var rotationSettle: DispatchWorkItem?
     /// Layer-derived marks can be reused while only the viewport changes.
     private var overlayArtboards: (revision: UInt64, marks: [CanvasOverlayView.ArtboardMark])?
+    /// A tool change may still be awaiting its observation callback when the first pointer event arrives.
+    private var overlayToolID: ToolID?
     private(set) var textEditor: InlineTextEditorController?
     /// The inline type editor's layer, if one is open (diagnostics and tests).
     var textEditorLayerID: LayerID? { textEditor?.layerID }
@@ -108,7 +110,6 @@ public final class CanvasNSView: MTKView, CanvasHosting {
             guard let self, SelectionTools.didPresentTransform(sample, in: session) else { return }
             refreshOverlay()
         }
-        renderer.onFrameRendered = { MainActor.assumeIsolated { MainThreadMonitor.shared.notePresent() } }
         showOpeningFill()
         observe { [weak self] in _ = self?.session.viewExposure } changed: { [weak self] in
             guard let self else { return }
@@ -189,6 +190,23 @@ public final class CanvasNSView: MTKView, CanvasHosting {
 
     // MARK: Performance HUD
 
+    /// The probe can sample display timing with the HUD hidden.
+    var measuresPresentations = false {
+        didSet { syncPresentationTiming() }
+    }
+
+    private func syncPresentationTiming() {
+        if measuresPresentations || renderer.tracksGPUTime {
+            renderer.onPresentationResult = { [weak self] time, input, viewportChangedAt in
+                guard let self, session.canvasHost === self,
+                      session.app.activeSession.map({ $0 === session }) ?? true else { return }
+                MainThreadMonitor.shared.notePresent(at: time, input: input, viewportChangedAt: viewportChangedAt)
+            }
+        } else {
+            renderer.onPresentationResult = nil
+        }
+    }
+
     private func syncHUD() {
         let wanted = PerformanceHUDSettings.shared.isVisible && window != nil
         if wanted, hud == nil {
@@ -203,6 +221,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
             hud = nil
         }
         renderer.tracksGPUTime = wanted && windowVisible
+        syncPresentationTiming()
         hud?.setActive(windowVisible)
     }
 
@@ -225,11 +244,12 @@ public final class CanvasNSView: MTKView, CanvasHosting {
     }
 
     private func documentChanged(_ rect: IntRect?) {
-        let doc = session.document
+        let doc = session.canvasDocument
         let enteringFloat32 = doc.pixelFormat == .rgba32f && renderer.document?.pixelFormat != .rgba32f
-        renderer.updateDocument(doc, dirty: rect)
-        if enteringFloat32 { renderer.setExposure(session.viewExposure) }
+        // A paint update can start preparing its snapshot inside updateDocument.
         syncRendererSelection(doc)
+        renderer.updateDocument(doc, dirty: rect, paintTimestamp: session.canvasPaintTimestamp)
+        if enteringFloat32 { renderer.setExposure(session.viewExposure) }
         // Undo or a command may have changed (or removed) the layer being typed into.
         textEditor?.documentDidChange()
         if rect == nil { refreshOverlay() }
@@ -295,6 +315,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         if !visible { clearCanvasPointer() }
         if session.canvasHost === self { session.isWindowVisible = visible }
         renderer.tracksGPUTime = hud != nil && visible
+        syncPresentationTiming()
         renderer.setWindowVisible(visible)
         hud?.setActive(visible)
     }
@@ -364,19 +385,22 @@ public final class CanvasNSView: MTKView, CanvasHosting {
 
     // MARK: Viewport
 
-    private func viewportChanged() {
-        if renderer.viewport != session.viewport { renderer.viewport = session.viewport }
+    private func viewportChanged(timestamp: Double? = nil) {
+        // Gesture handlers apply the viewport immediately. The queued observer can then skip that
+        // same update, but must still pick up any newer change from a panel or another command.
+        let viewport = session.viewport
+        guard renderer.viewport != viewport else { return }
+        renderer.updateViewport(viewport, timestamp: timestamp)
         textEditor?.updateLayout()
         refreshOverlay()
         container?.syncRulers()
     }
 
     /// Writes the viewport the user is driving directly (gestures): no animation.
-    private func applyViewport(_ v: Viewport) {
+    private func applyViewport(_ v: Viewport, timestamp: Double? = nil) {
         stopAnimation()
-        session.viewport = v
-        renderer.viewport = v
-        viewportChanged()
+        if session.viewport != v { session.viewport = v }
+        viewportChanged(timestamp: timestamp)
     }
 
     public func setViewport(_ v: Viewport, animated: Bool) {
@@ -389,10 +413,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         let token = animationToken
         DispatchQueue.main.asyncAfter(deadline: .now() + Theme.dur2 + 0.1) { [weak self] in
             guard let self, animationToken == token, let a = animation else { return }
-            session.viewport = a.to
-            renderer.viewport = a.to
-            stopAnimation()
-            viewportChanged()
+            applyViewport(a.to)
         }
         if displayLinkRef == nil {
             let link = displayLink(target: self, selector: #selector(animationStep(_:)))
@@ -404,6 +425,8 @@ public final class CanvasNSView: MTKView, CanvasHosting {
     @objc private func animationStep(_ link: CADisplayLink) {
         guard let a = animation else { stopAnimation(); return }
         let t = min((CACurrentMediaTime() - a.start) / a.duration, 1)
+        // Apply the exact target once so the overlay and renderer agree on the final frame.
+        if t >= 1 { applyViewport(a.to); return }
         let k = AuroraEase.value(at: t)
         var v = a.to
         // Zoom interpolates in log space so each frame scales by the same ratio.
@@ -412,14 +435,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
                            y: a.from.center.y + (a.to.center.y - a.from.center.y) * k)
         v.rotation = a.from.rotation + (a.to.rotation - a.from.rotation) * k
         session.viewport = v
-        renderer.viewport = v
         viewportChanged()
-        if t >= 1 {
-            // Land exactly on the target (the final state never depends on the animation finishing well).
-            session.viewport = a.to
-            renderer.viewport = a.to
-            stopAnimation()
-        }
     }
 
     /// Ends any viewport animation where it is (the latest action owns the destination).
@@ -494,7 +510,22 @@ public final class CanvasNSView: MTKView, CanvasHosting {
             hoverBounds.update(session, pointer: hoverPointer, canvasHover: canvasHoverAllowed)
             c.hoverBounds = hoverBounds.rect
         }
+        overlayToolID = tool.id
         overlay.setContent(c, force: force)
+    }
+
+    /// Plain brush feedback changes just two shape layers. Leave guides, paths, the document edge
+    /// and selection preview in place. A tool or view transition still needs a complete refresh.
+    func updateBrushOutline(for id: ToolID) -> Bool {
+        guard pointer != nil, id == overlayToolID, id == session.activeToolID, temporaryTool == nil,
+              textEditor == nil, session.canvasPicker == nil, renderer.viewport == session.viewport else { return false }
+        let tool = effectiveTool
+        let items = tool.overlay(session)
+        guard items.count == 1, case .brushOutline = items[0] else { return false }
+        let (brush, crosshair) = brushOutline()
+        overlay.setPointerMarks(brush: brush, shape: tool.brushOutlineShape(session), crosshair: crosshair)
+        overlay.setBrushOutline(items[0])
+        return true
     }
 
     // MARK: Hover bounds
@@ -760,7 +791,6 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         if session.canvasPicker?.takesMouse(e, in: self) == true { return }
         let signpost = PerfSignpost.input.beginInterval("mouseDragged", id: PerfSignpost.input.makeSignpostID())
         defer { PerfSignpost.input.endInterval("mouseDragged", signpost) }
-        MainThreadMonitor.shared.noteInput(at: e.timestamp)
         let p = convert(e.locationInWindow, from: nil)
         let overCanvas = isCanvasHit(e.locationInWindow)
         if !overCanvas { clearCanvasPointer() }
@@ -768,7 +798,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
             var v = session.viewport
             v.pan(by: CGPoint(x: p.x - a.x, y: p.y - a.y))
             panAnchor = p
-            applyViewport(v)
+            applyViewport(v, timestamp: e.timestamp)
             return
         }
         if let g = guideDrag {
@@ -899,7 +929,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
 
     /// Tools may change the viewport or the selection; keep the view in step.
     private func afterToolEvent() {
-        if renderer.viewport != session.viewport { viewportChanged() }
+        viewportChanged()
     }
 
     override public func tabletPoint(with e: NSEvent) {
@@ -910,11 +940,10 @@ public final class CanvasNSView: MTKView, CanvasHosting {
     // MARK: Gestures
 
     override public func magnify(with e: NSEvent) {
-        MainThreadMonitor.shared.noteInput(at: e.timestamp)
         let anchor = convert(e.locationInWindow, from: nil)
         var v = session.viewport
         v.zoom(to: v.zoom * (1 + e.magnification), anchor: anchor, viewSize: bounds.size)
-        applyViewport(v)
+        applyViewport(v, timestamp: e.timestamp)
     }
 
     override public func rotate(with e: NSEvent) {
@@ -922,7 +951,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         var v = session.viewport
         // Trackpad rotation is counter-clockwise positive; view space is y-down.
         v.rotate(to: v.rotation - Double(e.rotation) * .pi / 180, anchor: anchor, viewSize: bounds.size)
-        applyViewport(v)
+        applyViewport(v, timestamp: e.timestamp)
         rotationSettle?.cancel()
         let angle = v.rotation
         let level = (angle / (2 * .pi)).rounded() * (2 * .pi)
@@ -953,7 +982,6 @@ public final class CanvasNSView: MTKView, CanvasHosting {
     override public func scrollWheel(with e: NSEvent) {
         let signpost = PerfSignpost.input.beginInterval("scrollWheel", id: PerfSignpost.input.makeSignpostID())
         defer { PerfSignpost.input.endInterval("scrollWheel", signpost) }
-        MainThreadMonitor.shared.noteInput(at: e.timestamp)
         let anchor = convert(e.locationInWindow, from: nil)
         var v = session.viewport
         if e.modifierFlags.contains(.option) || e.modifierFlags.contains(.command) {
@@ -966,7 +994,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
             if !e.hasPreciseScrollingDeltas, e.modifierFlags.contains(.shift), d.x == 0 { d = CGPoint(x: d.y, y: 0) }
             v.pan(by: d)
         }
-        applyViewport(v)
+        applyViewport(v, timestamp: e.timestamp)
         if let p = pointer { publishPointer(p) }
     }
 
@@ -1082,8 +1110,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
                 return true
             }
             let input = session.document.inkFormat.map { CanvasGestureInput(tool: tool.id, format: $0, context: session) }
-            let layers = key == .delete ? session.document.selectedLayerIDs : []
-            return applyCanvasKey(key, mods, tool, input: input, layers: layers)
+            return applyCanvasKey(key, mods, tool, input: input)
         }
 
         guard let chars = e.charactersIgnoringModifiers?.lowercased(), let ch = chars.first else { return false }
@@ -1109,8 +1136,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         return false
     }
 
-    private func applyCanvasKey(_ key: ToolKey, _ modifiers: ToolModifiers, _ tool: any Tool,
-                                input: CanvasGestureInput?, layers: Set<LayerID>) -> Bool {
+    private func applyCanvasKey(_ key: ToolKey, _ modifiers: ToolModifiers, _ tool: any Tool, input: CanvasGestureInput?) -> Bool {
         if let input {
             guard input.isValid(in: session.document) else { return false }
         }
@@ -1122,29 +1148,7 @@ public final class CanvasNSView: MTKView, CanvasHosting {
         switch key {
         case .escape where tool.hasPendingState: tool.cancelPending(session); return true
         case .return where tool.hasPendingState: session.endPendingToolEdits(); return true
-        case .delete:
-            // A marquee or lasso can commit its shape at command entry, before mouse-up.
-            // Decide between clearing pixels and deleting layers only after the selection settles.
-            if tool.hasPendingState, tool.id.group == .marquee || tool.id.group == .lasso {
-                // A held press can overlap an earlier subtraction that clears the selection.
-                // Only a released-only queue may fall through to layer removal.
-                if (tool as? any QueuedSelectionTool)?.hasLiveSelection != false {
-                    session.endPendingToolEdits()
-                    guard session.document.selection != nil else { return true }
-                }
-                return session.deleteSelectedPixelsIfPossible()
-            }
-            guard let input else { return session.deleteSelectedPixelsIfPossible() }
-            if input.selection != nil {
-                session.afterPendingToolEdits {
-                    if input.target == .mask {
-                        self.session.clearSelectedMask(destination: input)
-                    } else {
-                        self.session.clearInks(destination: input)
-                    }
-                }
-            } else { session.deleteLayers(layers.isEmpty ? Set([input.layer].compactMap { $0 }) : layers) }
-            return true
+        case .delete: return session.deleteSelectedPixelsIfPossible()
         default: return false
         }
     }

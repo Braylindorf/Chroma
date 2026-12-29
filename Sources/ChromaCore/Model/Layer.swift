@@ -3,7 +3,18 @@ import Foundation
 
 public struct LayerID: Hashable, Codable, Sendable, CustomStringConvertible {
     public let raw: UUID
-    public init() { raw = UUID() }
+    /// The first 32 bits also place the layer's Dissolve speckles and gradient dither. The top bit stays clear, so
+    /// they fit the positive layer number of a PSD.
+    public init() { self.init(patternSeed: UInt32.random(in: 1..<1 << 31)) }
+    package init(patternSeed: UInt32) {
+        var bytes = UUID().uuid
+        (bytes.0, bytes.1, bytes.2, bytes.3) = withUnsafeBytes(of: patternSeed.bigEndian) { ($0[0], $0[1], $0[2], $0[3]) }
+        raw = UUID(uuid: bytes)
+    }
+    package var patternSeed: UInt32 {
+        let bytes = raw.uuid
+        return UInt32(bytes.0) << 24 | UInt32(bytes.1) << 16 | UInt32(bytes.2) << 8 | UInt32(bytes.3)
+    }
     public init(raw: UUID) { self.raw = raw }
     public var description: String { String(raw.uuidString.prefix(8)) }
 }
@@ -18,6 +29,8 @@ public struct LayerLocks: OptionSet, Codable, Sendable, Hashable {
     /// Can't be moved or transformed.
     public static let position = LayerLocks(rawValue: 1 << 2)
     public static let all: LayerLocks = [.transparency, .pixels, .position]
+
+    package var preventsCoverageChange: Bool { contains(.pixels) || contains(.transparency) }
 }
 
 /// Raster pixels placed in the document. Document pixel (x, y) = surface pixel (x − offset.x, y − offset.y).
@@ -157,6 +170,10 @@ public struct LayerMask: Sendable {
     public var isLinked: Bool
     /// The PSD this mask came from stores the complement of its effective coverage. Export writes it back that way.
     package var psdInverted = false
+    /// A PSD user mask repeats its boundary samples where it meets the canvas. This affects only the feather input.
+    package var featherCanvas: IntSize? {
+        didSet { if oldValue != featherCanvas { touch() } }
+    }
     /// Controls effective coverage without changing the stored samples.
     public var adjustments = MaskAdjustments() {
         didSet {
@@ -253,6 +270,7 @@ public struct LayerMask: Sendable {
                 }
             }
         }
+        if let featherCanvas { extendEdges(of: featherCanvas, in: input, step: 1, values: &values) }
         return values
     }
 
@@ -315,6 +333,7 @@ public struct LayerMask: Sendable {
                 copy(block, entry)
             }
         }
+        if let featherCanvas { extendEdges(of: featherCanvas, in: rect, step: step, values: &values) }
         return values
     }
 
@@ -628,11 +647,25 @@ public struct ShapeContent: Codable, Sendable, Equatable {
     }
 }
 
+/// How a clipping stack shows its colors to an adjustment that is measured.
+package enum MeasuredStack: Sendable {
+    /// Opaque, faded only by the coverage of the base's content.
+    case withCoverage
+    /// As the next clipped layer finds them, with the opacity they have where the backdrop lets something through.
+    case atFullCoverage
+}
+
 public struct GroupContent: Sendable {
     /// Bottom-to-top, like `Document.layers`.
     public var children: [Layer]
     public var isExpanded: Bool
     public var artboard: Artboard?
+    /// Composites to the pixels of the group alone, which still blend with what is below. Only a document made to be
+    /// measured has it (`Document.inputOfAdjustment`); files don't store it.
+    package var showsOnlyItself = false
+    /// Composites over the stack below, `MeasuredStack.atFullCoverage`, where knockouts do nothing, as a clipped layer does. It
+    /// stays out of the stack itself, which would give it the coverage of its base. Set for measuring only, like `showsOnlyItself`.
+    package var isMeasuredClipped = false
     public init(children: [Layer] = [], isExpanded: Bool = true) { self.children = children; self.isExpanded = isExpanded }
 }
 
@@ -651,6 +684,15 @@ public enum LayerContent: Sendable {
 
 public enum LayerKind: String, Sendable, Codable { case pixels, text, shape, group, adjustment, solidColor, gradientFill, patternFill }
 
+/// How far a layer cuts through what lies below it, before it is drawn with its Fill.
+public enum LayerKnockout: String, Codable, Sendable {
+    case none
+    /// To whatever is below the group that holds the layer. Outside a group it reaches as far as `deep`.
+    case shallow
+    /// To the Background layer, or to transparency without one. A group that isn't Pass Through stops it at the group's bottom.
+    case deep
+}
+
 public struct Layer: Identifiable, Sendable {
     public var id: LayerID
     public var name: String
@@ -661,10 +703,32 @@ public struct Layer: Identifiable, Sendable {
     /// Fill opacity 0…1 (content only).
     public var fillOpacity: Float
     public var blendMode: BlendMode
-    public var locks: LayerLocks
+    /// Has no effect on clipped layers, adjustments, artboards and layers with visible effects.
+    public var knockout = LayerKnockout.none
+    /// When off, masks alone shape effects and independently blended clips. Content still keeps its own alpha.
+    public var transparencyShapesLayer = true
+    /// Applies the blend mode and Fill to the layers clipped to this one as well, as part of its content. Otherwise they blend
+    /// with this layer as it looks on its backdrop.
+    public var blendsClippedLayersAsGroup = true
+    /// Applies the blend mode and Fill to the overlays, Satin and Inner Glow as well, as part of the content.
+    public var blendsInteriorEffectsAsGroup = false
+    /// Replaces the composite with the colors that this base and the layers clipped to it have on the backdrop, where the base has
+    /// content. Only a document made to be measured has it (`Document.inputOfAdjustment`). It takes effect without clipped layers
+    /// too. Files don't store it.
+    package var measuredStack: MeasuredStack?
+    public var locks: LayerLocks {
+        didSet { if locks != .all { psdLockAll = nil } }
+    }
+    /// A PSD Lock All record can include individual protections in addition to its high bit.
+    package var psdLockAll: UInt32?
+    /// Imported transform pivot in document pixels, also the origin of linked PSD pattern phases.
+    package var psdReferencePoint: SIMD2<Double>?
     public var mask: LayerMask?
     /// A document-space path that clips this layer independently of its pixel mask.
     public var vectorMask: VectorMask?
+    /// Shape coverage kept for layer effects on a cached PSD shape whose pixels already carry this outline
+    /// multiplied by fill transparency. Never applied to unstyled pixels so antialiased edges aren't clipped twice.
+    package var effectShapeMask: VectorMask?
     /// Applies the pixel mask to the finished appearance instead of shaping the effects with it.
     public var layerMaskHidesEffects = false
     /// Applies the vector mask to the finished appearance instead of shaping the effects with it.
@@ -679,6 +743,92 @@ public struct Layer: Identifiable, Sendable {
         isVisible = true; opacity = 1; fillOpacity = 1
         if case .group = content { blendMode = .passThrough } else { blendMode = .normal }
         locks = []; mask = nil; isClippingMask = false; style = nil
+    }
+
+    /// Whether Fill changes how the content meets the backdrop, so that the same amount of Opacity looks different.
+    package var fillIsNotOpacity: Bool {
+        fillOpacity < 1 && (kind == .adjustment || style?.drawsEffects != true)
+            && (blendMode.fillNeutral != nil || (blendMode == .passThrough && isGroup && artboard == nil))
+    }
+
+    /// The active cached-shape outline that shapes effects, only when no real vector mask exists
+    /// and vector masks are allowed to shape effects.
+    package var activeEffectShapeMask: VectorMask? {
+        guard vectorMask == nil, !vectorMaskHidesEffects, let mask = effectShapeMask, mask.affectsCoverage else { return nil }
+        return mask
+    }
+
+    /// Whether masks (and the canvas) alone define the shape for layer effects, leaving the layer's own
+    /// transparency on the paint only. True when Transparency Shapes Layer is off, on a cached PSD shape
+    /// carrying `effectShapeMask`, or on a current-drawing Gradient Fill with transparent stops.
+    package var masksShapeEffects: Bool {
+        if !transparencyShapesLayer || activeEffectShapeMask != nil { return true }
+        if style?.usesCoverageDrawing == true, case .gradientFill(let fill) = content,
+           fill.gradient.stops.contains(where: { $0.color.a < 1 }) { return true }
+        return false
+    }
+
+    /// Whether the effects blend with the layer as it looks on its backdrop. The renderers otherwise put them on the content alone
+    /// and blend the whole appearance with the layer's mode. That gives the same picture in Normal, unless reduced Fill lets
+    /// the backdrop into what an effect blends with. Dissolve and documents with earlier drawing do it that way too, except
+    /// where one of the two group settings matters. `hasClips` says that a layer clipped to this one is drawn.
+    package func drawsEffectsOnComposite(hasClips: Bool = false) -> Bool {
+        guard kind != .adjustment, let style, style.drawsEffects else { return false }
+        if masksShapeEffects || (hasClips && separatesClippedLayers) { return true }
+        if groupsInteriorEffects && (changesWithBackdrop || fillOpacity < 1) { return true }
+        return style.usesCoverageDrawing == true && (changesWithBackdrop
+            || (blendMode != .dissolve && (style.scalesEffectOpacity || (fillOpacity < 1 && style.blendsInside))))
+    }
+
+    /// Whether clipped layers look different for blending with this layer on its backdrop, instead of being part of its content.
+    package var separatesClippedLayers: Bool {
+        !blendsClippedLayersAsGroup && kind != .adjustment
+            && (!transparencyShapesLayer || changesWithBackdrop || fillOpacity < 1 || groupsInteriorEffects)
+    }
+
+    /// Whether the blend mode and Fill apply to an effect together with the content.
+    package var groupsInteriorEffects: Bool { blendsInteriorEffectsAsGroup && style?.drawsInteriorEffects == true }
+
+    /// Whether the content's color depends on the backdrop at full opacity and Fill.
+    private var changesWithBackdrop: Bool { blendMode != .normal && blendMode != .passThrough && blendMode != .dissolve }
+
+    /// Moves Fill into Opacity where it isn't opacity, for a file that was drawn as if it were.
+    package mutating func moveFillIntoOpacity() {
+        guard fillIsNotOpacity else { return }
+        opacity *= fillOpacity
+        fillOpacity = 1
+    }
+
+    /// Keeps the earlier formula where the look of an adjustment depends on it.
+    package mutating func keepEarlierFormula() {
+        guard case .adjustment(var adjustment) = content, adjustment.dependsOnFormula else { return }
+        adjustment.usesEarlierFormula = true
+        content = .adjustment(adjustment)
+    }
+
+    /// Keeps the look of a file that was drawn with Fill as opacity and the earlier formulas.
+    package mutating func keepEarlierLook() {
+        keepEarlierFormula()
+        moveFillIntoOpacity()
+    }
+
+    /// The knockout the renderers apply. A clipped layer keeps it for when it is released.
+    package var activeKnockout: LayerKnockout {
+        knockout == .none || kind == .adjustment || artboard != nil || style?.drawsEffects == true ? .none : knockout
+    }
+
+    /// Whether the bottom layer of a document is its Background: pixels locked in position, as File ▸ New and imports make it.
+    package var isBackgroundLayer: Bool { kind == .pixels && locks.contains(.position) }
+
+    /// Whether a visible knockout reaches the Background below `layers`, a document's own layers.
+    package static func revealsBackground(_ layers: [Layer], nested: Bool = false) -> Bool {
+        layers.contains { layer in
+            guard layer.isVisible else { return false }
+            let knockout = layer.activeKnockout
+            if knockout == .deep || (knockout == .shallow && !nested) { return true }
+            guard layer.passesThrough(), layer.fillOpacity >= 1, let children = layer.children else { return false }
+            return revealsBackground(children, nested: true)
+        }
     }
 
     public static func pixels(_ name: String, buffer: PixelBuffer? = nil, at origin: IntPoint = .zero,
@@ -701,6 +851,17 @@ public struct Layer: Identifiable, Sendable {
         case .gradientFill: .gradientFill
         case .patternFill: .patternFill
         }
+    }
+    package var showsOnlyItself: Bool { if case .group(let group) = content { group.showsOnlyItself } else { false } }
+    package var isMeasuredClipped: Bool { if case .group(let group) = content { group.isMeasuredClipped } else { false } }
+    /// Whether the content of a group is composited with what is below the group, and not apart from it. Both renderers and
+    /// `Document.inputOfAdjustment` decide by this. Fill below 100% lets only part of what is below in, but isolates nothing.
+    /// - Parameters:
+    ///   - hasClips: A visible layer is clipped to the group, however little of it shows.
+    ///   - ignoringKnockout: The group is in a clipping stack, where a knockout does nothing.
+    package func passesThrough(hasClips: Bool = false, ignoringKnockout: Bool = false) -> Bool {
+        blendMode == .passThrough && isGroup && artboard == nil && style?.drawsEffects != true && !hasClips
+            && (ignoringKnockout || activeKnockout == .none)
     }
     public var isGroup: Bool { if case .group = content { true } else { false } }
 
@@ -765,24 +926,53 @@ extension Layer {
         mask?.is16Bit == true || (children?.contains { $0.contains16BitLayerMask } ?? false)
     }
 
-    package mutating func narrowLayerMasks() {
-        mask?.narrowTo8Bit()
-        withChildren { children in
-            for i in children.indices { children[i].narrowLayerMasks() }
+    /// Visit a subtree in place without keeping a Layer on the worker stack per group.
+    /// A throwing conversion still restores the children to their parents.
+    package mutating func editTree(_ edit: (inout Layer) throws -> Void) rethrows {
+        try edit(&self)
+        try withChildren { roots in
+            var parents: [(siblings: [Layer], index: Int)] = []
+            var index = 0
+            func ascend(_ siblings: inout [Layer]) {
+                var parent = parents.removeLast()
+                parent.siblings[parent.index].withChildren { swap(&$0, &siblings) }
+                siblings = parent.siblings
+                index = parent.index + 1
+            }
+            defer { while !parents.isEmpty { ascend(&roots) } }
+            while true {
+                if index == roots.count {
+                    guard !parents.isEmpty else { break }
+                    ascend(&roots)
+                    continue
+                }
+                try edit(&roots[index])
+                var children: [Layer] = []
+                roots[index].withChildren { swap(&$0, &children) }
+                if children.isEmpty { index += 1; continue }
+                parents.append((roots, index))
+                roots = children
+                index = 0
+            }
         }
     }
 
+    package mutating func narrowLayerMasks() {
+        editTree { $0.mask?.narrowTo8Bit() }
+    }
+
     package mutating func convertRasters(to format: PixelFormat) {
+        editTree { $0.convertRaster(to: format) }
+    }
+
+    private mutating func convertRaster(to format: PixelFormat) {
         if format == .rgba16u { mask?.promoteTo16Bit() }
-        else if format.bitDepth != .sixteen { mask?.narrowTo8Bit() }
+        else if format == .rgba8 { mask?.narrowTo8Bit() }
         if case .patternFill(let fill) = content { content = .patternFill(fill.converted(to: format)) }
         if let overlay = style?.patternOverlay { style?.patternOverlay?.fill = overlay.fill.converted(to: format) }
         withRaster { raster in
             if format != .rgba16u { raster.declaredExtent = nil }
             raster.surface = raster.surface.converted(to: format)
-        }
-        withChildren { children in
-            for i in children.indices { children[i].convertRasters(to: format) }
         }
     }
 }

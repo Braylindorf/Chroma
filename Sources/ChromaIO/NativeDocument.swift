@@ -1,6 +1,35 @@
 import ChromaCore
 import Foundation
 
+extension DocumentIO {
+    fileprivate static let pixelGroupLimit = 125
+    fileprivate static let groupDepthRecovery = "This layer tree is too deep for a Chroma document. "
+        + "Reduce it to \(pixelGroupLimit) nested groups or save a PSB copy."
+
+    /// Only promise a native alternative in the PSD warning when a populated pixel layer fits.
+    package static func fitsNativeGroupDepth(_ document: Document) -> Bool {
+        nativeGroupDepthReason(document, reservingPixels: true) == nil
+    }
+
+    /// Each group consumes four of the encoder's 512 containers. At depth 126 a tile
+    /// coordinate no longer fits, but compact leaves and a final empty group still do.
+    package static func nativeGroupDepthReason(_ document: Document, reservingPixels: Bool = false) -> String? {
+        for (layer, depth) in document.layerTree where depth >= pixelGroupLimit {
+            if depth >= pixelGroupLimit + 2 || (reservingPixels && layer.isGroup) {
+                return groupDepthRecovery
+            }
+            if case .shape(let shape, _) = layer.content, shape.kind.isCubicPath {
+                return "To save “\(layer.name)” as an editable shape in a Chroma document, reduce its nesting to \(pixelGroupLimit - 1) groups."
+            }
+            if depth > pixelGroupLimit,
+               layer.raster?.surface.tiles.isEmpty == false || layer.inkRaster?.tiles.isEmpty == false {
+                return groupDepthRecovery
+            }
+        }
+        return nil
+    }
+}
+
 /// CHROMA v1. Big-endian header, ordered payloads, a UTF-8 JSON manifest, then a
 /// 24-byte-per-entry directory. In v1.2 the low byte of the directory flags is
 /// the codec and the next byte tags the tile format (0 for masks and preview).
@@ -11,16 +40,29 @@ enum NativeDocument {
     static let magic = Data([0x43, 0x48, 0x52, 0x4f, 0x4d, 0x41, 0x0d, 0x0a])
     private static let headerSize = 36
 
+    fileprivate static let deepMasksFeature = "deep-document-word-masks"
     fileprivate static let cubicShapesFeature = "cubic-shapes"
     fileprivate static let textRunsFeature = "text-runs"
     fileprivate static let vectorMasksFeature = "vector-masks"
+    fileprivate static let emptyMaskCoverageFeature = "empty-mask-coverage"
+    fileprivate static let effectShapeMasksFeature = "effect-shape-masks"
     fileprivate static let maskEffectClippingFeature = "mask-effect-clipping"
     fileprivate static let maskAdjustmentsFeature = "mask-adjustments"
+    fileprivate static let featherCanvasFeature = "mask-feather-edges"
     fileprivate static let patternFillsFeature = "pattern-fills"
     fileprivate static let patternOverlaysFeature = "pattern-overlays"
+    fileprivate static let coverageFeature = "layer-effect-drawing"
+    fileprivate static let gradientInterpolationFeature = "gradient-interpolation"
     fileprivate static let gradientFillsFeature = "gradient-fills"
     fileprivate static let pathOperationsFeature = "path-operations"
     fileprivate static let textCapsScaleSpacingFeature = "text-caps-scale-spacing"
+    /// Declares that Fill isn't opacity on the layers where `Layer.fillIsNotOpacity` holds.
+    fileprivate static let contentFillFeature = "content-fill"
+    fileprivate static let knockoutFeature = "knockout"
+    fileprivate static let transparencyShapeFeature = "transparency-shape"
+    fileprivate static let blendingGroupsFeature = "blending-groups"
+    /// Declares that adjustments use the current formulas except where they store `earlierFormula`.
+    fileprivate static let adjustmentFormulasFeature = "adjustment-formulas"
 
     fileprivate static func requirePathOperations(_ used: Bool, in features: Set<String>) throws {
         if used, !features.contains(pathOperationsFeature) {
@@ -36,10 +78,17 @@ enum NativeDocument {
 
         func validate() throws {
             let supported = [NativeDocument.cubicShapesFeature, NativeDocument.textRunsFeature,
-                             NativeDocument.vectorMasksFeature, NativeDocument.gradientFillsFeature,
+                             NativeDocument.vectorMasksFeature, NativeDocument.effectShapeMasksFeature,
+                             NativeDocument.emptyMaskCoverageFeature,
+                             NativeDocument.gradientFillsFeature,
                              NativeDocument.pathOperationsFeature, NativeDocument.patternFillsFeature,
                              NativeDocument.textCapsScaleSpacingFeature, NativeDocument.patternOverlaysFeature,
-                             NativeDocument.maskAdjustmentsFeature, NativeDocument.maskEffectClippingFeature]
+                             NativeDocument.maskAdjustmentsFeature, NativeDocument.maskEffectClippingFeature,
+                             NativeDocument.featherCanvasFeature,
+                             NativeDocument.deepMasksFeature, NativeDocument.gradientInterpolationFeature,
+                             NativeDocument.contentFillFeature, NativeDocument.knockoutFeature,
+                             NativeDocument.transparencyShapeFeature, NativeDocument.blendingGroupsFeature,
+                             NativeDocument.adjustmentFormulasFeature, NativeDocument.coverageFeature]
             if let unknown = features.first(where: { !supported.contains($0) }) {
                 throw IOError.unsupportedFormat("Chroma document feature “\(unknown)”")
             }
@@ -79,25 +128,48 @@ enum NativeDocument {
     private static func prepare(_ document: Document, flattened: PixelBuffer? = nil, workingPreview: PixelBuffer? = nil,
                                 includePreview: Bool = true) throws -> PreparedDocument {
         let deep = try LayerTreeStack.needsWorker(document)
-        // Each stored group adds four JSON containers. Foundation permits 512 in total.
-        guard !deep || !document.layerTree.contains(where: { $0.depth >= 127 && $0.layer.children != nil }) else {
-            throw IOError.writeFailed("Too many nested groups for a Chroma document.")
+        if deep, let reason = DocumentIO.nativeGroupDepthReason(document) {
+            throw IOError.writeFailed(reason)
         }
+        // The large-stack worker doesn't inherit task-local limits.
+        let maskByteLimit = min(GrayBuffer.maximumMaskBytes, FileIO.maximumRasterBytes)
         return try LayerTreeStack.run(ifNeeded: deep) {
             try prepareManifest(document, flattened: flattened, workingPreview: workingPreview,
-                                includePreview: includePreview, deep: deep)
+                                includePreview: includePreview, deep: deep, maskByteLimit: maskByteLimit)
         }
     }
 
     private static func prepareManifest(_ document: Document, flattened: PixelBuffer?, workingPreview: PixelBuffer?,
-                                        includePreview: Bool, deep: Bool) throws -> PreparedDocument {
+                                        includePreview: Bool, deep: Bool, maskByteLimit: Int) throws -> PreparedDocument {
         guard !document.size.isEmpty else { throw IOError.writeFailed("empty document dimensions") }
         guard holds(document.size) else { throw IOError.writeFailed("the canvas is larger than a Chroma document can be") }
         try validateLayerTree(document.layers)
         if document.colorMode == .cmyk { try document.validateInkStack() }
         let exact = document.pixelFormat == .rgba16u || document.containsExact16BitRasters
         if exact { try validateExactStorage(document) }
+        var document = document
+        if document.bitDepth == .thirtyTwo, document.layerTree.contains(where: { $0.layer.mask?.is16Bit == true }) {
+            // A mask edited back to exact byte levels needs no feature declaration.
+            func compactMasks(_ layers: inout [Layer]) {
+                for i in layers.indices {
+                    if let words = layers[i].mask?.wordBuffer, words.data.allSatisfy({ $0.isMultiple(of: 257) }) {
+                        layers[i].mask?.narrowTo8Bit()
+                    }
+                    layers[i].withChildren { compactMasks(&$0) }
+                }
+            }
+            compactMasks(&document.layers)
+        }
         let layers = document.allLayers
+        if let selection = document.selection, selection.size == document.size, selection.mask.data.count > maskByteLimit {
+            throw IOError.writeFailed("The selection is too large for a Chroma document. Choose Select ▸ Deselect and save again.")
+        }
+        for layer in layers {
+            guard let mask = layer.mask, mask.size.area > maskByteLimit / (mask.is16Bit ? 2 : 1) else { continue }
+            let kind = mask.is16Bit ? "16-bit mask" : "mask"
+            throw IOError.writeFailed("The \(kind) on “\(layer.name)” is too large for a Chroma document. "
+                                      + "Remove the mask or reduce the image size and save again.")
+        }
         guard layers.allSatisfy({ layer in
             if case .gradientFill(let fill) = layer.content { return fill.isValid }
             return true
@@ -113,13 +185,17 @@ enum NativeDocument {
             || layers.contains { $0.raster?.surface.format == .rgba32f }
         let wordMasks = layers.contains { $0.mask?.is16Bit == true }
         let storesGrayICC = document.usesGrayProfile
+        // Float Gray export uses the profile origin to choose a tone curve. A legacy name loses that origin.
+        let assumedFloatGray = document.colorMode == .grayscale && document.bitDepth == .thirtyTwo
+            && document.colorProfile.origin == .assumed
         // The reader expects a working ICC in every 1.5–1.8 file without native inks.
         let storesWorkingICC = !includePreview || storesGrayICC || document.colorMode == .rgb || (exact && document.colorMode == .lab)
+            || assumedFloatGray || (document.colorMode == .grayscale && document.colorProfile.intentionallyUntagged)
             || (document.colorMode != .cmyk && (wordMasks || document.colorProfile.legacyName == nil))
         if storesGrayICC { try document.colorProfile.requireGray(.openPreserving, depth: document.bitDepth) }
         else if storesWorkingICC { try document.colorProfile.requireRGB(.openPreserving, depth: document.bitDepth) }
-        guard !wordMasks || document.bitDepth == .sixteen else {
-            throw IOError.writeFailed("16-bit layer masks require a 16-bit document")
+        guard !wordMasks || document.bitDepth == .sixteen || document.bitDepth == .thirtyTwo else {
+            throw IOError.writeFailed("Word masks require a 16- or 32-bit document")
         }
         let baseVersion = wordMasks ? 8 : exact ? 7 : storesGrayICC ? 6 : storesWorkingICC ? 5
             : document.colorMode == .cmyk ? 4 : extended ? 3 : 2
@@ -139,13 +215,33 @@ enum NativeDocument {
             return false
         }) { features.append(textCapsScaleSpacingFeature) }
         if layers.contains(where: { $0.vectorMask != nil }) { features.append(vectorMasksFeature) }
+        if layers.contains(where: { $0.effectShapeMask != nil }) { features.append(effectShapeMasksFeature) }
+        if layers.contains(where: { $0.vectorMask?.hidesAllWhenEmpty == true || $0.effectShapeMask?.hidesAllWhenEmpty == true }) {
+            features.append(emptyMaskCoverageFeature)
+        }
         if layers.contains(where: {
-            ($0.mask?.adjustments ?? .standard) != .standard || ($0.vectorMask?.adjustments ?? .standard) != .standard
+            ($0.mask?.adjustments ?? .standard) != .standard
+                || ($0.vectorMask?.adjustments ?? .standard) != .standard
+                || ($0.effectShapeMask?.adjustments ?? .standard) != .standard
         }) { features.append(maskAdjustmentsFeature) }
+        if layers.contains(where: { $0.mask?.featherCanvas != nil }) { features.append(featherCanvasFeature) }
         if layers.contains(where: { $0.layerMaskHidesEffects || $0.vectorMaskHidesEffects }) {
             features.append(maskEffectClippingFeature)
         }
+        // CMYK layers multiply Opacity by Fill.
+        if document.colorMode != .cmyk, layers.contains(where: \.fillIsNotOpacity) { features.append(contentFillFeature) }
+        if layers.contains(where: { $0.knockout != .none }) { features.append(knockoutFeature) }
+        if layers.contains(where: { !$0.transparencyShapesLayer }) { features.append(transparencyShapeFeature) }
+        if layers.contains(where: { !$0.blendsClippedLayersAsGroup || $0.blendsInteriorEffectsAsGroup }) { features.append(blendingGroupsFeature) }
+        if layers.contains(where: {
+            if case .adjustment(let adjustment) = $0.content { return adjustment.dependsOnFormula && !adjustment.usesEarlierFormula }
+            return false
+        }) { features.append(adjustmentFormulasFeature) }
         if layers.contains(where: { $0.kind == .gradientFill }) { features.append(gradientFillsFeature) }
+        var hasInterpolation = false
+        for layer in layers where try layer.requiresGradientInterpolation() { hasInterpolation = true }
+        if hasInterpolation { features.append(gradientInterpolationFeature) }
+        if layers.contains(where: \.requiresCoverageDrawing) { features.append(coverageFeature) }
         if layers.contains(where: { $0.kind == .patternFill }) { features.append(patternFillsFeature) }
         if layers.contains(where: { $0.style?.patternOverlay != nil }) { features.append(patternOverlaysFeature) }
         let booleanPaths = ((document.workPath.map { [$0] } ?? []) + document.paths).filter(\.usesBooleanGeometry)
@@ -154,6 +250,7 @@ enum NativeDocument {
         }
         if !booleanPaths.isEmpty || layers.contains(where: { layer in
                 if layer.vectorMask?.path.usesBooleanGeometry == true { return true }
+                if layer.effectShapeMask?.path.usesBooleanGeometry == true { return true }
                 if case .shape(let shape, _) = layer.content, case .cubicPath(let outline) = shape.kind {
                     return outline.usesBooleanGeometry || shape.initialPathFillBounds != nil
                 }
@@ -161,6 +258,7 @@ enum NativeDocument {
             }) {
             features.append(pathOperationsFeature)
         }
+        if wordMasks && document.bitDepth == .thirtyTwo { features.append(deepMasksFeature) }
         let chunks = NativeChunks.Writer()
         let manifest = try Manifest(document, extended: extended, storesWorkingICC: storesWorkingICC,
                                     features: features.isEmpty ? nil : features, baseVersion: baseVersion, write: chunks)
@@ -175,6 +273,10 @@ enum NativeDocument {
         do {
             return PreparedDocument(chunks: chunks, json: try encoder.encode(manifest), version: version, preview: preview)
         } catch EncodingError.invalidValue(_, let context) {
+            // Other nested payloads, such as layer effects, can also exhaust the last few containers.
+            if deep, document.layerTree.contains(where: { $0.depth >= DocumentIO.pixelGroupLimit }) {
+                throw IOError.writeFailed(DocumentIO.groupDepthRecovery)
+            }
             // Describing the original error recursively prints the entire associated layer tree.
             throw IOError.writeFailed("Could not encode the Chroma manifest (\(context.debugDescription))")
         }
@@ -302,11 +404,13 @@ enum NativeDocument {
 private struct Manifest: Codable {
     let size: IntSize
     let resolution: Double
+    let printResolution: PrintResolution?
     let colorProfile: ColorProfile?
     let workingICC: WorkingColorProfile?
     let pixelFormat: PixelFormat?
     let inkICC: Data?
     let inkOrigin: CMYKProfile.Origin?
+    let inkIntentionallyUntagged: Bool?
     let prefersExactInkProof: Bool?
     let foregroundInk: CMYKSample?
     let backgroundInk: CMYKSample?
@@ -336,11 +440,13 @@ private struct Manifest: Codable {
         self.baseVersion = features == nil ? nil : baseVersion
         size = document.size
         resolution = document.resolution
+        printResolution = document.printResolution
         photoMetadata = document.photoMetadata.map(NativePhotoMetadata.init)
         workingICC = storesWorkingICC ? document.colorProfile : nil
         colorProfile = storesWorkingICC ? nil : document.colorProfile.legacyName ?? .sRGB
         inkICC = document.cmykProfile?.bytes
         inkOrigin = document.cmykProfile?.origin
+        inkIntentionallyUntagged = document.cmykProfile?.intentionallyUntagged == true ? true : nil
         prefersExactInkProof = document.colorMode == .cmyk && document.prefersExactInkProof ? true : nil
         foregroundInk = document.foregroundInk
         backgroundInk = document.backgroundInk
@@ -376,7 +482,7 @@ private struct Manifest: Codable {
               storedDepth == .thirtyTwo, storedFormat == .rgba32f,
               workingICC?.graySpace == nil, selection == nil, patterns == nil,
               layers.count == 1, let layer = layers.first, case .pixels(let raster) = layer.content,
-              layer.isVisible, layer.opacity == 1, layer.fillOpacity == 1, layer.blendMode == .normal,
+              layer.isVisible, layer.opacity == 1, layer.fillOpacity == 1, layer.blendMode == .normal, layer.knockout == .none,
               !layer.isClippingMask, layer.mask == nil, layer.vectorMask == nil,
               layer.style == nil, layer.patternOverlay == nil, layer.artboard == nil,
               raster.format == .rgba32f, raster.offset == .zero, raster.declaredExtent == nil else {
@@ -412,7 +518,9 @@ private struct Manifest: Codable {
             guard colorMode != .cmyk, inkICC == nil else { throw IOError.unsupportedFormat("Patterns in native CMYK") }
             try read.loadPatterns(patterns ?? [])
         }
-        let restored = try layers.map { try $0.layer(read: read, features: features) }
+        // Fill is plain opacity throughout a CMYK document, so there is nothing to convert in a file that doesn't declare it.
+        let known = colorMode == .cmyk ? features.union([NativeDocument.contentFillFeature]) : features
+        let restored = try layers.map { try $0.layer(read: read, features: known) }
         try NativeDocument.validateLayerTree(restored)
         guard let profile = workingICC ?? colorProfile.map({ WorkingColorProfile.system($0) }) else {
             throw IOError.corrupt("missing working color profile")
@@ -422,6 +530,7 @@ private struct Manifest: Codable {
         var document = Document(size: size, resolution: resolution, workingProfile: profile,
                                 pixelFormat: read.promotesAdditiveSixteen ? .rgba16u : storedFormat,
                                 layers: restored, background: nil)
+        if printResolution?.primaryPPI == resolution { document.printResolution = printResolution }
         // New documents get a default layer. A saved tree can be intentionally empty.
         document.layers = restored
         document.photoMetadata = photoMetadata?.value
@@ -437,10 +546,12 @@ private struct Manifest: Codable {
         }
         if exact { try NativeDocument.validateExactStorage(document) }
         let wordMasks = read.hasStoredWordMasks
-        guard (version == 8) == wordMasks, !wordMasks || document.bitDepth == .sixteen else {
+        let deepMasks = wordMasks && document.bitDepth == .thirtyTwo
+        guard (version == 8) == wordMasks, !wordMasks || document.bitDepth == .sixteen || deepMasks,
+              features.contains(NativeDocument.deepMasksFeature) == deepMasks else {
             throw IOError.corrupt("invalid Chroma word-mask version or document depth")
         }
-        if version == 6 || (version >= 7 && document.colorMode == .grayscale) {
+        if version == 6 || (version >= 7 && document.colorMode == .grayscale && !deepMasks) {
             guard document.colorMode == .grayscale else { throw IOError.corrupt("a grayscale ICC requires Grayscale mode") }
             try profile.requireGray(.openPreserving, depth: document.bitDepth)
         } else {
@@ -455,6 +566,7 @@ private struct Manifest: Codable {
         }
         if let inkICC {
             document.cmykProfile = try CMYKProfile(bytes: inkICC, origin: inkOrigin ?? .embedded)
+            document.cmykProfile?.intentionallyUntagged = inkIntentionallyUntagged ?? false
             document.prefersExactInkProof = prefersExactInkProof == true
             document.foregroundInk = foregroundInk
             document.backgroundInk = backgroundInk
@@ -502,6 +614,44 @@ private struct Manifest: Codable {
         }
         if let workPath { try validate(workPath) }
         for path in paths ?? [] { try validate(path) }
+    }
+}
+
+private extension Layer {
+    var requiresCoverageDrawing: Bool {
+        requiresCoverageGeometry
+            || (style?.usesCoverageDrawing == true && (drawsEffectsOnComposite() || style?.scalesEffectOpacity == true))
+    }
+
+    /// Whether the fill or an effect has another shape with the declaration, however the layer blends.
+    var requiresCoverageGeometry: Bool {
+        if case .gradientFill(let fill) = content, fill.usesPixelAxis { return true }
+        if let overlay = style?.gradientOverlay, overlay.style == .linear, overlay.usesPixelLine == true { return true }
+        if case .patternFill(let fill) = content, fill.drawsOnPixelGrid { return true }
+        if style?.patternOverlay?.fill.drawsOnPixelGrid == true { return true }
+        guard let style, style.usesCoverageDrawing == true else { return false }
+        if let overlay = style.gradientOverlay, overlay.style != .linear { return true }
+        return style.stroke != nil || style.dropShadow?.size ?? 0 > 0 || style.innerShadow?.size ?? 0 > 0
+            || style.outerGlow != nil || style.innerGlow != nil
+    }
+
+    func requiresGradientInterpolation() throws -> Bool {
+        var required = false
+        func check(_ gradient: Gradient?) throws {
+            guard let gradient else { return }
+            if let value = gradient.smoothness, !(0...1).contains(value) {
+                throw IOError.corrupt("invalid gradient smoothness")
+            }
+            if gradient.smoothness != nil || gradient.interpolation != nil { required = true }
+        }
+        if case .gradientFill(let fill) = content { try check(fill.gradient) }
+        if let style {
+            try check(style.gradientOverlay?.gradient)
+            try check(style.stroke?.gradient)
+            try check(style.innerGlow?.gradient)
+            try check(style.outerGlow?.gradient)
+        }
+        return required
     }
 }
 
@@ -607,9 +757,16 @@ private struct StoredLayer: Codable {
     let opacity: Float
     let fillOpacity: Float
     let blendMode: BlendMode
+    let knockout: LayerKnockout?
+    let transparencyShapesLayer: Bool?
+    let blendsClippedLayersAsGroup: Bool?
+    let blendsInteriorEffectsAsGroup: Bool?
     let locks: LayerLocks
+    let psdLockAll: UInt32?
+    let psdReferencePoint: SIMD2<Double>?
     let mask: StoredMask?
     let vectorMask: VectorMask?
+    let effectShapeMask: VectorMask?
     let layerMaskHidesEffects: Bool?
     let vectorMaskHidesEffects: Bool?
     let isClippingMask: Bool
@@ -625,9 +782,16 @@ private struct StoredLayer: Codable {
         opacity = layer.opacity
         fillOpacity = layer.fillOpacity
         blendMode = layer.blendMode
+        knockout = layer.knockout == .none ? nil : layer.knockout
+        transparencyShapesLayer = layer.transparencyShapesLayer ? nil : false
+        blendsClippedLayersAsGroup = layer.blendsClippedLayersAsGroup ? nil : false
+        blendsInteriorEffectsAsGroup = layer.blendsInteriorEffectsAsGroup ? true : nil
         locks = layer.locks
+        psdLockAll = layer.psdLockAll
+        psdReferencePoint = layer.psdReferencePoint
         mask = try layer.mask.map { try StoredMask($0, write: write) }
         vectorMask = layer.vectorMask
+        effectShapeMask = layer.effectShapeMask
         layerMaskHidesEffects = layer.layerMaskHidesEffects ? true : nil
         vectorMaskHidesEffects = layer.vectorMaskHidesEffects ? true : nil
         isClippingMask = layer.isClippingMask
@@ -643,24 +807,86 @@ private struct StoredLayer: Codable {
         artboard = layer.artboard
     }
 
+    /// The limits that `MaskAdjustments` sets for density. One damaged number doesn't keep the layers from opening.
+    private static func limited(_ opacity: Float) -> Float { opacity.isNaN ? 1 : clamp(opacity, 0, 1) }
+
+    private static func limited(_ style: LayerStyle) -> LayerStyle {
+        var style = style
+        func limit<Effect>(_ effect: inout Effect?, _ opacity: WritableKeyPath<Effect, Float>) {
+            if let value = effect?[keyPath: opacity] { effect?[keyPath: opacity] = limited(value) }
+        }
+        limit(&style.dropShadow, \.opacity)
+        limit(&style.innerShadow, \.opacity)
+        limit(&style.outerGlow, \.opacity)
+        limit(&style.innerGlow, \.opacity)
+        limit(&style.bevelEmboss, \.highlightOpacity)
+        limit(&style.bevelEmboss, \.shadowOpacity)
+        limit(&style.satin, \.opacity)
+        limit(&style.colorOverlay, \.opacity)
+        limit(&style.gradientOverlay, \.opacity)
+        limit(&style.stroke, \.opacity)
+        return style
+    }
+
     func layer(read: NativeChunks.Reader, features: Set<String>) throws -> Layer {
         var layer = Layer(id: id, name: name, content: try content.content(read: read, features: features))
         layer.isVisible = isVisible
-        layer.opacity = opacity
-        layer.fillOpacity = fillOpacity
+        layer.opacity = Self.limited(opacity)
+        layer.fillOpacity = Self.limited(fillOpacity)
         layer.blendMode = blendMode
+        if let knockout {
+            guard features.contains(NativeDocument.knockoutFeature) else { throw IOError.corrupt("a knockout requires the knockout feature") }
+            layer.knockout = knockout
+        }
+        if let transparencyShapesLayer {
+            guard features.contains(NativeDocument.transparencyShapeFeature) else {
+                throw IOError.corrupt("layer transparency requires the transparency-shape feature")
+            }
+            layer.transparencyShapesLayer = transparencyShapesLayer
+        }
+        if blendsClippedLayersAsGroup != nil || blendsInteriorEffectsAsGroup != nil {
+            guard features.contains(NativeDocument.blendingGroupsFeature) else {
+                throw IOError.corrupt("blending groups require the blending-groups feature")
+            }
+            layer.blendsClippedLayersAsGroup = blendsClippedLayersAsGroup ?? true
+            layer.blendsInteriorEffectsAsGroup = blendsInteriorEffectsAsGroup ?? false
+        }
         layer.locks = locks
-        if mask?.density != nil || mask?.feather != nil || (vectorMask?.adjustments ?? .standard) != .standard {
+        if locks == .all, let psdLockAll, psdLockAll & 0x8000_0000 != 0 { layer.psdLockAll = psdLockAll }
+        layer.psdReferencePoint = psdReferencePoint
+        if mask?.density != nil || mask?.feather != nil
+            || (vectorMask?.adjustments ?? .standard) != .standard
+            || (effectShapeMask?.adjustments ?? .standard) != .standard {
             guard features.contains(NativeDocument.maskAdjustmentsFeature) else {
                 throw IOError.corrupt("mask settings require the mask-adjustments feature")
+            }
+        }
+        if let canvas = mask?.featherCanvas {
+            guard features.contains(NativeDocument.featherCanvasFeature), IntRect(size: canvas).fitsTileGrid else {
+                throw IOError.corrupt("invalid mask feather canvas")
             }
         }
         layer.mask = try mask?.mask(read: read)
         guard vectorMask == nil || features.contains(NativeDocument.vectorMasksFeature) else {
             throw IOError.corrupt("vector masks require the vector-masks feature")
         }
-        try NativeDocument.requirePathOperations(vectorMask?.path.usesBooleanGeometry == true, in: features)
-        layer.vectorMask = vectorMask
+        guard effectShapeMask == nil || features.contains(NativeDocument.effectShapeMasksFeature) else {
+            throw IOError.corrupt("effect shape masks require the effect-shape-masks feature")
+        }
+        try NativeDocument.requirePathOperations(
+            vectorMask?.path.usesBooleanGeometry == true || effectShapeMask?.path.usesBooleanGeometry == true,
+            in: features)
+        // Earlier files could retain the starting plane after deleting the last contour.
+        // Those masks revealed the whole layer, even with an explicit false initial fill.
+        func restored(_ mask: VectorMask?) throws -> VectorMask? {
+            guard let mask, mask.hidesAllWhenEmpty, !features.contains(NativeDocument.emptyMaskCoverageFeature) else { return mask }
+            var path = mask.path
+            path.initialFill = nil
+            guard let restored = mask.replacingOutline(with: path) else { throw IOError.corrupt("invalid empty mask") }
+            return restored
+        }
+        layer.vectorMask = try restored(vectorMask)
+        layer.effectShapeMask = try restored(effectShapeMask)
         if layerMaskHidesEffects != nil || vectorMaskHidesEffects != nil {
             guard features.contains(NativeDocument.maskEffectClippingFeature) else {
                 throw IOError.corrupt("mask effect clipping requires the mask-effect-clipping feature")
@@ -670,9 +896,9 @@ private struct StoredLayer: Codable {
         layer.vectorMaskHidesEffects = vectorMaskHidesEffects ?? false
         layer.isClippingMask = isClippingMask
         guard style?.patternOverlay == nil else { throw IOError.corrupt("Pattern Overlay must reference shared pixels") }
-        layer.style = style
+        layer.style = style.map(Self.limited)
         if let patternOverlay {
-            guard var style, features.contains(NativeDocument.patternOverlaysFeature) else {
+            guard var style = layer.style, features.contains(NativeDocument.patternOverlaysFeature) else {
                 throw IOError.corrupt("Pattern Overlay requires a layer style and the pattern-overlays feature")
             }
             style.patternOverlay = try patternOverlay.effect(read: read)
@@ -682,6 +908,16 @@ private struct StoredLayer: Codable {
             guard layer.isGroup else { throw IOError.corrupt("artboard on a non-group layer") }
             layer.artboard = artboard
         }
+        if !features.contains(NativeDocument.coverageFeature) {
+            guard !layer.requiresCoverageGeometry else { throw IOError.corrupt("missing layer-effect-drawing feature") }
+            // Effects that need the declaration only for how they blend were drawn on the content alone without it.
+            if layer.requiresCoverageDrawing { layer.style?.usesCoverageDrawing = nil }
+        }
+        if try layer.requiresGradientInterpolation(), !features.contains(NativeDocument.gradientInterpolationFeature) {
+            throw IOError.corrupt("missing gradient-interpolation feature")
+        }
+        if !features.contains(NativeDocument.adjustmentFormulasFeature) { layer.keepEarlierFormula() }
+        if !features.contains(NativeDocument.contentFillFeature) { layer.moveFillIntoOpacity() }
         return layer
     }
 }
@@ -727,7 +963,8 @@ private struct StoredRaster: Codable {
         offset = raster.offset
         try Self.validate(offset: offset)
         format = raster.surface.format
-        declaredExtent = raster.declaredExtent
+        // Only the UInt16 layout declares a plane rectangle. Byte tiles carry their own hidden color.
+        declaredExtent = raster.surface.format == .rgba8 ? nil : raster.declaredExtent
         try Self.validate(extent: declaredExtent, format: raster.surface.format, offset: offset)
         tiles = try raster.surface.tiles.sorted {
             ($0.key.y, $0.key.x) < ($1.key.y, $1.key.x)
@@ -834,6 +1071,7 @@ private struct StoredMask: Codable {
     let isEnabled: Bool
     let isLinked: Bool
     let psdInverted: Bool?
+    let featherCanvas: IntSize?
     let density: Double?
     let feather: Double?
 
@@ -848,6 +1086,7 @@ private struct StoredMask: Codable {
         isEnabled = mask.isEnabled
         isLinked = mask.isLinked
         psdInverted = mask.psdInverted ? true : nil
+        featherCanvas = mask.featherCanvas
         density = mask.adjustments.density == 1 ? nil : mask.adjustments.density
         feather = mask.adjustments.feather == 0 ? nil : mask.adjustments.feather
     }
@@ -872,6 +1111,7 @@ private struct StoredMask: Codable {
         mask.isEnabled = isEnabled
         mask.isLinked = isLinked
         mask.psdInverted = psdInverted ?? false
+        mask.featherCanvas = featherCanvas
         mask.adjustments = MaskAdjustments(density: density ?? 1, feather: feather ?? 0)
         return mask
     }

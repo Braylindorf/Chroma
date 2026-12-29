@@ -32,7 +32,7 @@ enum PSDWriter {
             let labLayer: PSDMergedChannels?
             if layout.lab != nil, !bounds.isEmpty, raster != nil || solid != nil || gradient != nil || pattern != nil {
                 let raster = self.raster, solid = self.solid
-                labLayer = try PSDMergedChannels(labLayer: bounds, layout: layout, large: large) { x, y in
+                labLayer = try PSDMergedChannels(labLayer: bounds, layout: layout, large: large, startingAt: file.offset()) { x, y in
                     if let raster { return LabFileSamples.straightPixel(raster, x: x, y: y) }
                     let point = IntPoint(x: x, y: y)
                     if let pattern { return RGBA(premultiplied: pattern.pixel(at: point)) }
@@ -41,6 +41,7 @@ enum PSDWriter {
             } else {
                 labLayer = nil
             }
+            let patternRows = pattern.flatMap { PSDPixelRows.patternRows($0, bounds: bounds, layout: layout) }
             for component in [layout.colorCount] + Array(0..<layout.colorCount) {
                 let length: Int
                 if let inks, !bounds.isEmpty {
@@ -54,9 +55,9 @@ enum PSDWriter {
                 } else if let raster, !bounds.isEmpty {
                     length = try PSDChannelWriter.writeLayer(to: file, rowBytes: layout.rowBytes(bounds.width),
                                                              rows: bounds.height, depth: depth, large: large) { _, row, output in
-                        if raster.surface.format == .rgba16u {
-                            let word = component == layout.colorCount ? 3 : component
-                            PSDPixelRows.raster(raster, bounds: bounds, row: row, component: word, layout: layout, into: output)
+                        if raster.surface.format == .rgba16u || (raster.surface.format == .rgba8 && depth < 32) {
+                            let channel = component == layout.colorCount ? 3 : component
+                            PSDPixelRows.raster(raster, bounds: bounds, row: row, component: channel, layout: layout, into: output)
                         } else if (layout.mode == .rgb && depth < 32 && raster.surface.format != .rgba32f)
                                     || (depth == 32 && raster.surface.format == .rgba32f) {
                             PSDPixelRows.raster(raster, bounds: bounds, row: row, component: component, layout: layout, into: output)
@@ -66,15 +67,16 @@ enum PSDWriter {
                             }
                         }
                     }
-                } else if gradient != nil || pattern != nil {
+                } else if !bounds.isEmpty, gradient != nil || pattern != nil {
                     length = try PSDChannelWriter.writeLayer(to: file, rowBytes: layout.rowBytes(bounds.width),
                                                              rows: bounds.height, depth: depth, large: large) { _, row, output in
+                        if let patternRows { return patternRows(component, row, output) }
                         layout.row(width: bounds.width, component: component, matte: false, opaque: false, into: output) {
                             let point = IntPoint(x: bounds.x + $0, y: bounds.y + row)
                             return pattern?.pixel(at: point) ?? gradient?.color(at: point).premultiplied ?? .zero
                         }
                     }
-                } else if let solid {
+                } else if let solid, !bounds.isEmpty {
                     length = try PSDChannelWriter.writeLayer(to: file, rowBytes: layout.rowBytes(bounds.width),
                                                              rows: bounds.height, depth: depth, large: large) { _, _, output in
                         layout.row(width: bounds.width, component: component, matte: false, opaque: true,
@@ -82,6 +84,7 @@ enum PSDWriter {
                     }
                 } else {
                     length = 2
+                    try PSDSizeLimit.check(file.offset() + 2, large: large)
                     try file.write(contentsOf: Data(count: length))
                 }
                 try patch(length)
@@ -205,15 +208,16 @@ enum PSDWriter {
     private static func write(_ document: Document, options: ExportOptions, to url: URL,
                               composite: (PSDColorLayout, Bool, Bool) throws -> (Bool, (FileHandle) throws -> Void)) throws {
         let size = document.size
-        let large = size.width > 30_000 || size.height > 30_000 || url.pathExtension.lowercased() == "psb"
+        let large = url.pathExtension.lowercased() == "psb"
+        if !large, PSDSizeLimit.requiresPSB(size) { throw PSDSizeLimit.dimensions }
         let lengthBytes = large ? 8 : 4
         guard document.colorMode.supportedDepths.contains(document.bitDepth) else {
             throw IOError.writeFailed("invalid channel depth for \(document.colorMode.displayName)")
         }
         let layout = try PSDColorLayout(document: document, options: options)
         let depth = layout.depth
-        if depth != 16, document.layerTree.contains(where: { $0.layer.mask?.is16Bit == true }) {
-            throw IOError.writeFailed("Export at 16 bits to retain the layer mask words.")
+        if depth < 16, document.layerTree.contains(where: { $0.layer.mask?.is16Bit == true }) {
+            throw IOError.writeFailed("Export at 16 or 32 bits to retain the layer mask words.")
         }
         if document.pixelFormat == .rgba16u || document.containsExact16BitRasters {
             try NativeDocument.validateExactStorage(document)
@@ -234,7 +238,7 @@ enum PSDWriter {
         let (hasAlpha, writeComposite) = try composite(layout, large, !records.isEmpty)
         let channelCount = layout.colorCount + (hasAlpha ? 1 : 0)
 
-        try FileIO.atomically(to: url, format: .psd) { file in
+        try FileIO.atomically(to: url, format: large ? .psb : .psd) { file in
             var header = Data()
             header.appendTag("8BPS")
             header.appendBE(UInt16(large ? 2 : 1))
@@ -244,7 +248,7 @@ enum PSDWriter {
             header.appendBE(UInt32(size.width))
             header.appendBE(UInt16(depth))
             header.appendBE(layout.modeID)
-            header.appendBE(UInt32(0)) // Color mode data.
+            try header.appendSized(depth == 32 ? PSDHDRToning.neutral(large: large) : Data())
             try header.appendSized(resources)
             let sectionLengthField = UInt64(header.count)
             var emptyTree = Data()
@@ -266,6 +270,7 @@ enum PSDWriter {
             }
             try PSDStructure.appendLength(emptyTree.count, large: large, to: &header)
             header.append(emptyTree)
+            try PSDSizeLimit.check(UInt64(header.count), large: large)
             try file.write(contentsOf: header)
 
             if !records.isEmpty {
@@ -281,14 +286,16 @@ enum PSDWriter {
                 if tagged { try PSDStructure.appendLength(0, large: large, to: &prelude) }
                 let layerStart = sectionStart + UInt64(prelude.count)
                 prelude.appendBE(hasAlpha ? -count : count)
-                try file.write(contentsOf: prelude)
-                let fieldsStart = try file.offset()
+                let fieldsStart = sectionStart + UInt64(prelude.count)
                 let fieldBytes = records.reduce(0) { $0 + $1.fields.count }
+                try PSDSizeLimit.check(fieldsStart + UInt64(fieldBytes + unicodePathNames.count + patternBlock.count), large: large)
+                try file.write(contentsOf: prelude)
                 try file.seek(toOffset: fieldsStart + UInt64(fieldBytes))
                 for i in records.indices { try records[i].writeChannels(to: file, layout: layout, large: large) }
                 let length = Int(try file.offset() - layerStart)
                 let padded = length + length % 2
                 let trailer = length % 2 + (tagged ? (4 - padded % 4) % 4 : 4)
+                try PSDSizeLimit.check(layerStart + UInt64(length + trailer + unicodePathNames.count + patternBlock.count), large: large)
                 try file.write(contentsOf: Data(count: trailer))
                 if !unicodePathNames.isEmpty { try file.write(contentsOf: unicodePathNames) }
                 if !patternBlock.isEmpty { try file.write(contentsOf: patternBlock) }
@@ -309,9 +316,7 @@ enum PSDWriter {
             }
 
             try writeComposite(file)
-            if !large, try file.offset() > 1 << 31 {
-                throw IOError.writeFailed("PSD exceeds 2 GiB. Save as PSB for larger files.")
-            }
+            try PSDSizeLimit.check(file.offset(), large: large)
         }
     }
 
@@ -320,6 +325,14 @@ enum PSDWriter {
         // PSD stores each group's divider after its children. Keep the pending records off the
         // thread stack so even the deepest readable group can be written on a worker.
         var parents: [(siblings: ArraySlice<Layer>, divider: Record)] = []
+        // A layer number is a positive signed integer, so a seed above that range loses its top bit.
+        var all: [Layer] = [], pending = layers
+        while let layer = pending.popLast() {
+            all.append(layer)
+            pending.append(contentsOf: layer.children ?? [])
+        }
+        let numbers = Dictionary(zip(all.map(\.id), PSDStructure.layerNumbers(all.map { $0.id.patternSeed })),
+                                 uniquingKeysWith: { first, _ in first })
         var remaining = layers[...]
         while true {
             guard let original = remaining.popFirst() else {
@@ -331,7 +344,7 @@ enum PSDWriter {
             var layer = original
             let patternDescriptor: Data?
             if case .patternFill(let fill) = layer.content {
-                patternDescriptor = try patterns.descriptor(fill, layout: layout)
+                patternDescriptor = try patterns.descriptor(fill, layout: layout, reference: layer.psdReferencePoint)
             } else {
                 patternDescriptor = nil
             }
@@ -349,10 +362,10 @@ enum PSDWriter {
             if let mask = layer.mask, (try? PSDStructure.checkMask(mask.size, depth: layout.depth)) == nil {
                 throw IOError.writeFailed("The layer mask of “\(layer.name)” is too large.") // For a Chroma document too.
             }
-            let stylePattern = try layer.style?.patternOverlay.flatMap { try patterns.overlay($0, layout: layout) }
+            let stylePattern = try layer.style?.patternOverlay.flatMap { try patterns.overlay($0, layout: layout, reference: layer.psdReferencePoint) }
             let blocks: [(String, Data)]
             if case .adjustment(let adjustment) = layer.content {
-                blocks = try PSDAdjustments.write(adjustment)
+                blocks = try PSDAdjustments.write(adjustment, mode: layout.mode)
                 if blocks.isEmpty {
                     log.warning("Omitted unsupported PSD adjustment \(adjustment.kind.rawValue, privacy: .public); the merged composite retains its appearance")
                     continue
@@ -381,37 +394,45 @@ enum PSDWriter {
                     if layer.blendMode == .passThrough { layer.blendMode = .normal }
                     groupBlocks.insert(("artb", PSDArtboardDescriptor.write(board, layout: layout)), at: 0)
                 }
-                let opening = try record(layer, layout: layout, large: large, divider: divider,
+                let opening = try record(layer, number: numbers[original.id], layout: layout, large: large, divider: divider,
                                          blocks: groupBlocks, stylePattern: stylePattern)
                 parents.append((remaining, opening))
                 remaining = group.children[...]
             } else {
+                // Keep the sampler in document coordinates. Only trim the cached
+                // channels when the exported mask hides everything beyond its halo.
+                func fillBounds() -> IntRect {
+                    guard vectorBlock != nil, let mask = layer.vectorMask, mask.affectsCoverage,
+                          mask.effectiveOutside == 0 else { return canvas }
+                    let crop = mask.effectiveBounds.intersection(canvas)
+                    return crop.isEmpty ? .zero : crop
+                }
                 let bounds: IntRect
                 var solid: RGBA?
                 var gradient: GradientFillSampler?
                 var pattern: PatternFillSampler?
-                var fillOpacity = layer.fillOpacity
                 let raster = layer.raster
                 if let inks = layer.inkRaster {
                     bounds = inks.losslessBounds() ?? IntRect(origin: inks.offset, size: .zero)
                 } else if let raster {
                     bounds = PSDPixelRows.bounds(raster) ?? IntRect(origin: raster.offset, size: .zero)
                 } else if case .solidColor(let color) = layer.content {
-                    bounds = canvas
+                    bounds = fillBounds()
                     solid = color
-                    fillOpacity *= color.a
+                    // The descriptor has no transparency. Opacity weights overlays, clipped layers and knockouts with it too.
+                    layer.opacity *= color.a
                 } else if case .gradientFill(let fill) = layer.content {
-                    bounds = canvas
+                    bounds = fillBounds()
                     gradient = fill.sampler(in: canvas, for: original)
                 } else if case .patternFill(let fill) = layer.content {
-                    bounds = canvas
+                    bounds = patternDescriptor == nil ? canvas : fillBounds()
                     pattern = fill.sampler()
                 } else {
                     bounds = .zero
                 }
                 if !bounds.isEmpty { try checkRaster(bounds.size, layout: layout, name: "“\(layer.name)”") }
-                records.append(try record(layer, bounds: bounds, raster: raster, solid: solid, gradient: gradient, pattern: pattern,
-                                          layout: layout, large: large, fillOpacity: fillOpacity, blocks: blocks + vectorBlocks, stylePattern: stylePattern))
+                records.append(try record(layer, number: numbers[original.id], bounds: bounds, raster: raster, solid: solid, gradient: gradient, pattern: pattern,
+                                          layout: layout, large: large, blocks: blocks + vectorBlocks, stylePattern: stylePattern))
             }
         }
     }
@@ -420,10 +441,11 @@ enum PSDWriter {
     /// Keep the vector path and painted channel independent whenever either mask is disabled.
     static func vectorMaskBlock(for layer: Layer, keepsPattern: Bool, size: IntSize) -> Data? {
         guard let vector = layer.vectorMask else { return nil }
-        if needsSeparateMasks(layer) {
+        // An empty mask has only an initial fill. Keep that flag even on plain layers.
+        if needsSeparateMasks(layer) || vector.path.subpaths.isEmpty {
             return try? PSDPathResources.writeVectorMask(vector, size: size, allowingProjectedOutline: true)
         }
-        guard layer.kind == .gradientFill || keepsPattern || vector.adjustments != .standard
+        guard layer.kind == .solidColor || layer.kind == .gradientFill || keepsPattern || vector.adjustments != .standard
                 || (layer.mask?.adjustments ?? .standard) != .standard else { return nil }
         return try? PSDPathResources.writeVectorMask(vector, size: size)
     }
@@ -441,8 +463,8 @@ enum PSDWriter {
         }
     }
 
-    private static func record(_ layer: Layer, bounds: IntRect = .zero, raster: RasterContent? = nil,
-                               solid: RGBA? = nil, gradient: GradientFillSampler? = nil, pattern: PatternFillSampler? = nil, layout: PSDColorLayout, large: Bool, divider: UInt32 = 0, fillOpacity: Float? = nil,
+    private static func record(_ layer: Layer, number: UInt32? = nil, bounds: IntRect = .zero, raster: RasterContent? = nil,
+                               solid: RGBA? = nil, gradient: GradientFillSampler? = nil, pattern: PatternFillSampler? = nil, layout: PSDColorLayout, large: Bool, divider: UInt32 = 0,
                                blocks: [(String, Data)] = [], stylePattern: [PSDEffects.Entry]? = nil) throws -> Record {
         var channels = layout.layerChannels
         var maskData = Data()
@@ -453,19 +475,14 @@ enum PSDWriter {
             let rect = mask.map { IntRect(origin: $0.origin, size: $0.size) } ?? .zero
             let outside = mask.map { $0.psdInverted ? 255 - $0.defaultValue : $0.defaultValue } ?? 255
             let flags: UInt8 = if let mask {
-                (mask.isLinked ? 1 : 0) | (mask.isEnabled ? 0 : 2) | (mask.psdInverted ? 4 : 0)
+                (mask.isLinked ? 0 : 1) | (mask.isEnabled ? 0 : 2) | (mask.psdInverted ? 4 : 0)
             } else { 8 } // Metadata for a vector clip without a user-mask channel.
             try PSDStructure.appendRect(rect, to: &maskData)
             maskData.append(outside)
             maskData.append(flags | (parameters.isEmpty ? 0 : 16))
-            if parameters.isEmpty {
-                maskData.appendBE(UInt16(0))
-            } else {
-                maskData.append(parameters)
-                maskData.append(flags)
-                maskData.append(outside)
-                try PSDStructure.appendRect(rect, to: &maskData)
-            }
+            // There is no -3 channel. Only alignment padding follows the settings.
+            maskData.append(parameters)
+            while !maskData.count.isMultiple(of: 4) { maskData.append(0) }
             if mask != nil { channels.append(-2) }
         }
 
@@ -479,13 +496,33 @@ enum PSDWriter {
         var unicode = Data()
         unicode.appendUnicode(layer.name + "\0")
         try PSDStructure.appendTaggedBlock("luni", unicode, to: &extra)
-        let fill = PSDStructure.alphaByte(fillOpacity ?? layer.fillOpacity)
+        if let number {
+            var data = Data()
+            data.appendBE(number)
+            try PSDStructure.appendTaggedBlock("lyid", data, to: &extra)
+        }
+        if let point = layer.psdReferencePoint {
+            var data = Data()
+            data.appendBE(point.x.bitPattern)
+            data.appendBE(point.y.bitPattern)
+            try PSDStructure.appendTaggedBlock("fxrp", data, to: &extra)
+        }
+        if layer.mask?.featherCanvas != nil {
+            try PSDStructure.appendTaggedBlock("shmd", PSDMaskParameters.edgeMetadata, to: &extra)
+        }
+        let fill = PSDStructure.alphaByte(layer.fillOpacity)
         if fill != 255 {
             try PSDStructure.appendTaggedBlock("iOpa", Data([fill, 0, 0, 0]), to: &extra)
         }
+        if let value = PSDStructure.knockouts[layer.knockout], value != 0 {
+            try PSDStructure.appendTaggedBlock("knko", Data([value, 0, 0, 0]), to: &extra)
+        }
+        if !layer.transparencyShapesLayer { try PSDStructure.appendTaggedBlock("tsly", Data(count: 4), to: &extra) }
+        if !layer.blendsClippedLayersAsGroup { try PSDStructure.appendTaggedBlock("clbl", Data(count: 4), to: &extra) }
+        if layer.blendsInteriorEffectsAsGroup { try PSDStructure.appendTaggedBlock("infx", Data([1, 0, 0, 0]), to: &extra) }
         if !layer.locks.isEmpty {
             var locks = Data()
-            locks.appendBE(UInt32(truncatingIfNeeded: layer.locks.rawValue))
+            locks.appendBE(layer.psdLockAll ?? UInt32(truncatingIfNeeded: layer.locks.rawValue))
             try PSDStructure.appendTaggedBlock("lspf", locks, to: &extra)
         }
         if divider != 0 {
@@ -502,7 +539,7 @@ enum PSDWriter {
             // PSD uses a separate tag for group effects.
             let key = divider == 1 || divider == 2 ? "lfxs" : large && stylePattern != nil ? "lmfx" : "lfx2"
             let encoded = layout.gray == nil ? style : style.mappingColors(layout.descriptorColor)
-            try PSDStructure.appendTaggedBlock(key, PSDEffects.write(encoded, patternFields: stylePattern), to: &extra)
+            try PSDStructure.appendTaggedBlock(key, PSDEffects.write(encoded, patternFields: stylePattern, resolution: layout.resolution), to: &extra)
         }
         if (layer.mask != nil && layer.style != nil) || layer.layerMaskHidesEffects {
             try PSDStructure.appendTaggedBlock("lmgm", Data([layer.layerMaskHidesEffects ? 1 : 0, 0, 0, 0]), to: &extra)
@@ -537,13 +574,12 @@ enum PSDWriter {
     private static func makeResources(_ document: Document, layout: PSDColorLayout, embedProfile: Bool,
                                       xmpPacket: Data?) throws -> Data {
         var resources = Data()
-        let resolution = document.resolution.isFinite && document.resolution > 0 ? document.resolution : 72
-        let fixed = UInt32(clamp((resolution * 65536).rounded(), 1, Double(UInt32.max)))
         var dpi = Data()
-        for _ in 0..<2 {
-            dpi.appendBE(fixed)
-            dpi.appendBE(UInt16(1)) // Pixels per inch.
-            dpi.appendBE(UInt16(1)) // Inches.
+        let standard = PrintResolution.Axis(layout.fixedResolution)
+        for axis in [document.printResolution?.horizontal ?? standard, document.printResolution?.vertical ?? standard] {
+            dpi.appendBE(axis.fixedPPI)
+            dpi.appendBE(axis.densityUnit)
+            dpi.appendBE(axis.lengthUnit)
         }
         try resource(0x03ED, bytes: dpi, to: &resources)
         let light = document.globalLight
@@ -555,6 +591,8 @@ enum PSDWriter {
         var altitudeResource = Data()
         altitudeResource.appendBE(Int32(altitude.rounded()))
         try resource(1049, bytes: altitudeResource, to: &resources)
+        // Without it, the reader takes a file that starts with these three for one to open with `Layer.keepEarlierLook`.
+        try resource(1057, bytes: PSDStructure.versionInfo(fileVersion: 2), to: &resources)
         if document.pixelAspectRatio.isValid && !document.pixelAspectRatio.isSquare {
             var pixelAspect = Data()
             pixelAspect.appendBE(UInt32(2))
@@ -563,7 +601,10 @@ enum PSDWriter {
         }
         // The PSD Lab channel encoding defines D50 Lab directly.
         if let profile = document.cmykProfile {
-            try resource(0x040F, bytes: profile.bytes, to: &resources)
+            if !ExportFormat.keepsUntaggedPSD(document) {
+                try resource(1039, bytes: profile.bytes, to: &resources)
+            }
+            if profile.intentionallyUntagged { try resource(1041, bytes: Data([1]), to: &resources) }
         } else if layout.mode == .rgb || document.usesGrayProfile {
             if document.usesGrayProfile { try document.colorProfile.requireGray(.export, depth: document.bitDepth) }
             else { try document.colorProfile.requireRGB(.export, depth: document.bitDepth) }
@@ -573,10 +614,12 @@ enum PSDWriter {
             if document.colorProfile.intentionallyUntagged {
                 try resource(1041, bytes: Data([1]), to: &resources)
             }
-        } else if embedProfile, layout.mode != .bitmap, layout.mode != .lab {
-            let space = layout.mode.channelColorSpace ?? document.colorSpace
-            guard let icc = space.copyICCData() else { throw IOError.writeFailed("cannot encode the PSD ICC profile") }
-            try resource(0x040F, bytes: icc as Data, to: &resources)
+        } else if layout.mode == .grayscale {
+            let profile = document.colorProfile
+            if embedProfile, !(profile.origin == .assumed && profile.intentionallyUntagged) {
+                try resource(1039, bytes: PSDFloatGray.grayICC(profile), to: &resources)
+            }
+            if profile.intentionallyUntagged { try resource(1041, bytes: Data([1]), to: &resources) }
         }
         if let path = document.workPath {
             try resource(PSDPathResources.workPathID, bytes: PSDPathResources.write(path, size: document.size), to: &resources)

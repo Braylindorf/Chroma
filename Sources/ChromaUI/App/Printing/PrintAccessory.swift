@@ -15,7 +15,11 @@ final class PrintAccessory: NSViewController, @MainActor NSPrintPanelAccessorizi
 
     init(_ job: PrintJob) {
         self.job = job
-        actualTitle = "Actual size (\(NumberText.format(PrintLayout.resolution(of: job.document), precision: 1)) ppi)"
+        let horizontal = PrintLayout.resolution(of: job.document)
+        let vertical = PrintLayout.verticalResolution(of: job.document)
+        var density = NumberText.format(horizontal, precision: 1)
+        if horizontal != vertical { density += " × " + NumberText.format(vertical, precision: 1) }
+        actualTitle = "Actual size (\(density) ppi)"
         actual = NSButton(radioButtonWithTitle: actualTitle, target: nil, action: nil)
         super.init(nibName: nil, bundle: nil)
         title = "Image"

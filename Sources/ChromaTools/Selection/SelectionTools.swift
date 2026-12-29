@@ -1,9 +1,18 @@
 import ChromaCore
 import CoreGraphics
 
+package extension ToolContext {
+    func allowsNewSelection() -> Bool {
+        guard let reason = ImageOps.newMaskReason(document.size) else { return true }
+        showMessage(reason)
+        return false
+    }
+}
+
 @MainActor
 public enum SelectionTools {
     package static func finishSubmittedCrop(in ctx: any ToolContext) {
+        (ctx.pendingTool(for: .crop) as? CropTool)?.finishSubmittedCrop(ctx)
         (ctx.pendingTool(for: .perspectiveCrop) as? PerspectiveCropTool)?.finishSubmittedCrop(ctx)
     }
 
@@ -50,6 +59,20 @@ public enum SelectionTools {
         (ctx.pendingTool(for: .quickSelection) as? QuickSelectionTool)?.finishReleased(undoing: undoing, ctx)
     }
 
+    /// Whether the pointer is making a selection or dragging selected pixels, or Object Selection is still looking for its
+    /// object. Finishing any of these can leave nothing selected.
+    package static func isWorkingOnSelection(in ctx: any ToolContext) -> Bool {
+        ToolID.allCases.contains { id in
+            switch ctx.pendingTool(for: id) {
+            case let tool as any QueuedSelectionTool: tool.hasLiveSelection
+            case let tool as QuickSelectionTool: tool.isStroking
+            case is ObjectSelectionTool: true
+            case let tool as MoveTool: tool.isDraggingSelection(ctx)
+            default: false
+            }
+        }
+    }
+
     /// Cancels the newest Magic Wand click, Grow or Similar, even while another tool is active.
     @discardableResult
     public static func cancelMatch(in ctx: any ToolContext) -> Bool {
@@ -72,6 +95,11 @@ public enum SelectionTools {
             if let host = ctx.pendingTool(for: id) as? any TransformHost, host.openBox != nil { return host }
         }
         return nil
+    }
+
+    /// Disclosure changes the layer list without changing what an open transform acts on.
+    package static func groupDisclosureDidChange(from previous: Int, in ctx: any ToolContext, update: (inout Document) -> Void) {
+        transformHost(ctx)?.groupDisclosureDidChange(from: previous, to: ctx.structureRevision, update: update)
     }
 
     /// Whether a transform of layers has been applied with Return and its pixels are still being made.
@@ -286,7 +314,7 @@ enum SelectionGesture {
         let exact = ctx.document.exact16BitEditingUnavailableReason != nil
         if exact { ctx.finishReleasedPaint() }
         let size = ctx.document.size
-        guard !size.isEmpty else { return nil }
+        guard ctx.allowsNewSelection() else { return nil }
         if allLayers {
             guard exact else {
                 let source: @Sendable () -> PixelBuffer

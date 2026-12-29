@@ -9,6 +9,35 @@ struct CanvasDrawableSurface: @unchecked Sendable {
     let layer: CAMetalLayer
 }
 
+/// One request for a known paint frame. Only the acquisition queue touches the drawable
+/// until the submission worker takes it. Abandoning the request releases an unused buffer.
+final class CanvasPaintBuffer: @unchecked Sendable {
+    private let queue: DispatchQueue
+    private var drawable: CAMetalDrawable?
+
+    init(queue: DispatchQueue, surface: CanvasDrawableSurface,
+         ready: @escaping @MainActor @Sendable (CanvasPaintBuffer) -> Void) {
+        self.queue = queue
+        queue.async { [weak self] in
+            guard let self else { return }
+            drawable = surface.layer.nextDrawable()
+            Task { @MainActor [weak self] in
+                if let self { ready(self) }
+            }
+        }
+    }
+
+    /// Only called from the separate serial submission worker. A nil result follows
+    /// the normal failed submission path, without requesting a second drawable.
+    func take(for surface: CanvasDrawableSurface) -> CAMetalDrawable? {
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        return queue.sync {
+            defer { drawable = nil }
+            return drawable?.layer === surface.layer ? drawable : nil
+        }
+    }
+}
+
 /// A visible overlay can consume the last draw's feedback on its next timer
 /// tick. That avoids waking the main actor just to clear its in-flight flag.
 final class CanvasAntsFeedback: Sendable {
@@ -55,6 +84,7 @@ struct CanvasAntsDraw: Sendable {
 
 struct CanvasDraw: Sendable {
     let surface: CanvasDrawableSurface
+    var paintBuffer: CanvasPaintBuffer?
     let frame: CanvasFrame?
     let viewport: Viewport
     let viewSize: CGSize
@@ -73,9 +103,11 @@ final class CanvasPresentation: @unchecked Sendable {
     private let pass = MTLRenderPassDescriptor()
 
     func submit(_ draw: CanvasDraw, context: MetalContext, isVisible: () -> Bool,
-                onPresented: (@Sendable () -> Void)? = nil,
+                onPresented: (@Sendable (Double) -> Void)? = nil,
                 completed: @escaping @Sendable (FrameCompletion, Bool) -> Void) -> Bool {
-        guard isVisible(), let drawable = draw.surface.layer.nextDrawable(), isVisible(),
+        guard isVisible() else { return false }
+        let next = if let buffer = draw.paintBuffer { buffer.take(for: draw.surface) } else { draw.surface.layer.nextDrawable() }
+        guard let drawable = next, isVisible(),
               let command = try? context.makeFrameCommand(label: "Chroma canvas presentation") else { return false }
         let attachment = pass.colorAttachments[0]!
         attachment.texture = drawable.texture
@@ -102,7 +134,7 @@ final class CanvasPresentation: @unchecked Sendable {
         guard isVisible() else { return false }
         if let onPresented {
             drawable.addPresentedHandler { drawable in
-                if drawable.presentedTime > 0 { onPresented() }
+                onPresented(drawable.presentedTime)
             }
         }
         command.present(drawable, residency: draw.surface.layer.residencySet)
