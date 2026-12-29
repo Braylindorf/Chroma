@@ -521,6 +521,8 @@ func aStrokeNeedsItsDrawingFeature(_ mode: BlendMode) throws {
         let reopened = try DocumentIO.read(from: url)
         #expect(reopened.layers.first?.effectShapeMask?.bounds == shaped.effectShapeMask?.bounds)
         #expect(reopened.layers.first?.vectorMask == nil)
+        #expect(DocumentIO.psdSaveLosses(in: reopened) == [.omittedEffectOutlines])
+        #expect(DocumentIO.psdSaveLosses(in: opaqueResult.document).isEmpty)
 
         let stripped = directory.appendingPathComponent("stripped.chroma")
         var data = try Data(contentsOf: url)

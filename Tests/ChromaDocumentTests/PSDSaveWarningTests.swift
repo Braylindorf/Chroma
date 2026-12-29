@@ -475,6 +475,30 @@ import Testing
         return (layer, clip)
     }
 
+    @Test(arguments: ["psd", "psb"])
+    func discardingAnEffectOutlineNeedsConsentEachTime(format: String) async throws {
+        try await withDirectory { directory in
+            var (layer, _) = try maskedLayer()
+            layer.effectShapeMask = layer.vectorMask
+            layer.vectorMask = nil
+            var style = LayerStyle()
+            style.stroke = StrokeEffect()
+            layer.style = style
+            let session = session(directory, layers: [layer], file: "poster." + format)
+            let url = try #require(session.fileURL)
+            let first = await save(session, choice: .savePSD)
+            #expect(first.asked == [[.omittedEffectOutlines]])
+            #expect(first.saved)
+            let written = try Data(contentsOf: url)
+            session.newLayer()
+            let second = await save(session, choice: .cancel)
+            #expect(second.asked == [[.omittedEffectOutlines]])
+            #expect(!second.saved && session.isDirty)
+            #expect(try Data(contentsOf: url) == written)
+            #expect(PSDSaveWarning.explanation(of: [.omittedEffectOutlines]).contains("shape outlines"))
+        }
+    }
+
     @Test func disablingAVectorMaskAfterConversionKeepsItsPath() async throws {
         try await withDirectory { directory in
             let (layer, clip) = try maskedLayer()

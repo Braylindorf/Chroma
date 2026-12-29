@@ -22,6 +22,8 @@ public enum PSDSaveLoss: Hashable, Sendable {
     case replacedPixelMasks
     /// A disabled or empty vector mask has no coverage and no encodable path.
     case omittedVectorMasks
+    /// A cached fill can have a separate outline used only for drawing layer effects.
+    case omittedEffectOutlines
     /// The writer leaves out an adjustment layer it cannot encode.
     case adjustment(AdjustmentKind)
     /// An adjustment uses an earlier formula, which the format can't state.
@@ -56,6 +58,7 @@ public extension DocumentIO {
             if count == 8_001 { add(.layerCount) }
             if depth == 10, layer.children != nil { add(.groupDepth) }
             if exporting { continue }
+            if layer.effectShapeMask != nil { add(.omittedEffectOutlines) }
             var keepsPattern = false
             switch layer.content {
             case .text: add(.text)

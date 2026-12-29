@@ -26,7 +26,7 @@ struct PSDSaveWarning {
             guard choice == .savePSD else { decide(choice, document); return }
             s.acceptedPSDLosses.formUnion(losses.filter {
                 switch $0 {
-                case .omittedVectorMasks, .replacedPixelMasks, .omittedPaths: false
+                case .omittedVectorMasks, .omittedEffectOutlines, .replacedPixelMasks, .omittedPaths: false
                 default: true
                 }
             })
@@ -89,6 +89,9 @@ struct PSDSaveWarning {
         if losses.contains(.mergedMasks) { sentences.append("Vector and pixel masks on the same layer will merge into one pixel mask.") }
         if losses.contains(.replacedPixelMasks) { sentences.append("Some disabled pixel masks will be replaced by rasterized vector masks.") }
         if losses.contains(.omittedVectorMasks) { sentences.append("Some vector masks will be left out entirely.") }
+        if losses.contains(.omittedEffectOutlines) {
+            sentences.append("Some shape outlines will be lost. Strokes and other effects may look different.")
+        }
         for case .omittedPaths(let paths) in losses { sentences.append(explanation(ofOmitted: paths, format: format)) }
         let adjustments = losses.compactMap { if case .adjustment(let kind) = $0 { kind.displayName } else { nil } }
         if !adjustments.isEmpty {
