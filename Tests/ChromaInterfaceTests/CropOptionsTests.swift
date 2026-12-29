@@ -7,6 +7,99 @@ import ChromaIO
 import Testing
 
 @MainActor @Suite(.serialized) struct CropOptionsTests {
+    private func submittedCrop() throws -> EditorSession {
+        let size = IntSize(width: 800, height: 600)
+        var document = Document(size: size)
+        document.layers[0].mask = LayerMask(size: size)
+        document.layers[0].mask?.buffer[50, 63] = 31
+        document.slices = [Slice(rect: IntRect(x: 45, y: 60, width: 15, height: 6))]
+        document.layers.append(.group("Folder"))
+        let session = makeSession(document)
+        let tool = session.activeTool
+        tool.mouseDown(event(.zero, in: session), session)
+        tool.mouseUp(event(CGPoint(x: 40, y: 50), in: session), session)
+        try #require(tool.keyDown(.return, modifiers: [], session))
+        // Publication is main-actor isolated. Return doesn't wait for the worker to clip the stack.
+        try #require(tool.hasPendingState)
+        try #require(session.document.size == size && session.history.entries.count == 1)
+        return session
+    }
+
+    @Test func submittedCropSettlesBeforeLayerInsertionAndPublishesOnce() throws {
+        let s = try submittedCrop()
+        let size = IntSize(width: 760, height: 550)
+        let maskID = s.document.layers[0].mask?.identity
+        #expect(s.activeTool.keyDown(.return, modifiers: [], s))
+        s.addSolidColorLayer(.black)
+        #expect(!s.activeTool.hasPendingState)
+        #expect(s.document.size == size && s.document.activeLayer?.mask?.size == size)
+        let mask = try #require(s.document.layers[0].mask)
+        #expect(mask.size == size && mask.isLinked && mask.identity == maskID)
+        #expect(mask.value(atDocument: IntPoint(x: 10, y: 13)) == 31)
+        #expect(s.document.layers[0].raster?.contentBounds() == s.document.bounds)
+        #expect(s.document.slices.first?.rect == IntRect(x: 5, y: 10, width: 15, height: 6))
+        #expect(s.viewport.center == CGPoint(x: 20, y: 0))
+        #expect(s.history.entries.count == 3)
+        s.undo()
+        #expect(s.document.size == size && s.history.current.name == "Crop")
+        s.undo()
+        #expect(s.document.size == IntSize(width: 800, height: 600))
+        s.redo()
+        #expect(s.document.size == size)
+    }
+
+    @Test func submittedCropPublishesWithoutAnotherCommand() async throws {
+        let s = try submittedCrop()
+        s.viewport.center = CGPoint(x: 240, y: 150)
+        let published = await eventually(within: 5) { !s.activeTool.hasPendingState }
+        #expect(published)
+        #expect(s.viewport.center == CGPoint(x: 200, y: 100))
+        #expect(s.committedDocument.size == IntSize(width: 760, height: 550))
+        #expect(s.history.entries.count == 2)
+    }
+
+    @Test func submittedCropFinishesBeforeDisclosureSaveBoundaryAndSwitch() throws {
+        for command in ["disclosure", "save", "switch"] {
+            let s = try submittedCrop()
+            let tool = s.activeTool
+            switch command {
+            case "disclosure": s.setGroupDisclosure(s.document.layers[1].id, expanded: false)
+            case "save": s.endPendingToolEdits()
+            default: s.setActiveTool(.hand)
+            }
+            #expect(!tool.hasPendingState)
+            #expect(s.committedDocument.size == IntSize(width: 760, height: 550))
+            #expect(s.history.entries.count == 2)
+        }
+    }
+
+    @Test func cancelledOrStaleCropCannotPublishOverTheDocument() throws {
+        for command in ["escape", "undo", "stale"] {
+            let s = try submittedCrop()
+            let view = s.viewport
+            switch command {
+            case "escape": #expect(s.activeTool.keyDown(.escape, modifiers: [], s))
+            case "undo": s.undo()
+            default: s.document.layers[0].name = "Newer"
+            }
+            s.endPendingToolEdits()
+            #expect(!s.activeTool.hasPendingState && s.viewport == view)
+            #expect(s.history.entries.count == 1)
+            #expect(s.document.size == IntSize(width: 800, height: 600))
+            if command == "stale" { #expect(s.document.layers[0].name == "Newer") }
+        }
+    }
+
+    @Test func oversizedCropIsRefusedBeforeSubmission() {
+        let size = IntSize(width: 800, height: 600)
+        let s = makeSession(Document(size: size))
+        s.options.selection.cropOutput.width = 300_001
+        #expect(s.activeTool.keyDown(.return, modifiers: [], s))
+        #expect(!s.activeTool.hasPendingState)
+        #expect(s.document.size == size && s.history.entries.count == 1)
+        #expect(s.statusMessage?.contains("output dimensions") == true)
+    }
+
     @Test func rotationBudgetsTheDenseSelectionAndPreservesHistoryOnRefusal() throws {
         let size = IntSize(width: 300, height: 1)
         var document = Document(size: size, background: nil)

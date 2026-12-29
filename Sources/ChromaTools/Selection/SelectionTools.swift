@@ -12,6 +12,7 @@ package extension ToolContext {
 @MainActor
 public enum SelectionTools {
     package static func finishSubmittedCrop(in ctx: any ToolContext) {
+        (ctx.pendingTool(for: .crop) as? CropTool)?.finishSubmittedCrop(ctx)
         (ctx.pendingTool(for: .perspectiveCrop) as? PerspectiveCropTool)?.finishSubmittedCrop(ctx)
     }
 

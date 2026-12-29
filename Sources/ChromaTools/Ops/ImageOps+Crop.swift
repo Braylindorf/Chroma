@@ -10,6 +10,21 @@ extension ImageOps {
     static func commitCrop(_ doc: Document, rotation: RotationGeometry, rect: IntRect, samplingRect: CGRect? = nil,
                            aspect: Double, output: CropOutput, deletePixels: Bool, interpolation: Interpolation)
     throws -> (Document, CGAffineTransform)? {
+        let plan = try prepareCrop(doc, rotation: rotation, rect: rect, samplingRect: samplingRect,
+                                   aspect: aspect, output: output, deletePixels: deletePixels, interpolation: interpolation)
+        return try plan.map { (try $0.apply { true }, $0.transform) }
+    }
+
+    struct CropPlan: Sendable {
+        let size: IntSize
+        let transform: CGAffineTransform
+        let apply: @Sendable (() -> Bool) throws -> Document
+    }
+
+    /// Resolve output dimensions and allocation limits before a tool submits expensive pixel work.
+    static func prepareCrop(_ doc: Document, rotation: RotationGeometry, rect: IntRect, samplingRect: CGRect?,
+                            aspect: Double, output: CropOutput, deletePixels: Bool, interpolation: Interpolation)
+    throws -> CropPlan? {
         if let reason = InkOperation.crop.reason(mode: doc.colorMode, depth: doc.bitDepth) {
             throw CropError(reason: reason)
         }
@@ -53,28 +68,32 @@ extension ImageOps {
                 guard kept.isEmpty || mapping.bounds(of: kept).map({ fitsCropMask($0) }) == true else { throw invalidExtent }
             }
         }
-        var result = doc
-        if rotates && (scaling || samplingRect != nil) {
-            guard let final = resizedRotatedCrop(doc, rotation: rotation, rect: rect, plane: plane, size: size, scale: scale,
-                                                shift: shift, transform: transform, deletePixels: deletePixels,
-                                                interpolation: interpolation) else { throw invalidExtent }
-            result = final
-        } else {
-            if rotates {
-                guard let aligned = mapped(doc, to: rotation.size, mapping: ImageMapping(rotation.transform),
-                                           interpolation: interpolation, boundedSolidFills: !rotation.isQuarterTurn)
-                else { throw invalidExtent }
-                result = aligned
+        if !rotates, cropping, !fitsSelection(rect.size, in: doc) { throw invalidExtent }
+        return CropPlan(size: size, transform: transform) { [size] shouldContinue in
+            var result = doc
+            if rotates && (scaling || samplingRect != nil) {
+                guard let final = resizedRotatedCrop(doc, rotation: rotation, rect: rect, plane: plane, size: size, scale: scale,
+                                                    shift: shift, transform: transform, deletePixels: deletePixels,
+                                                    interpolation: interpolation) else { throw invalidExtent }
+                result = final
+            } else {
+                if rotates {
+                    guard let aligned = mapped(doc, to: rotation.size, mapping: ImageMapping(rotation.transform),
+                                               interpolation: interpolation, boundedSolidFills: !rotation.isQuarterTurn)
+                    else { throw invalidExtent }
+                    result = aligned
+                }
+                if cropping {
+                    guard fitsSelection(rect.size, in: result) else { throw invalidExtent }
+                    result = cropFrame(result, to: rect, deletePixels: deletePixels, shouldContinue: shouldContinue)
+                    guard shouldContinue() else { throw CancellationError() }
+                }
+                if scaling { result = resizeImage(result, to: size, interpolation: interpolation) }
+                guard result.size == size else { throw invalidExtent }
             }
-            if cropping {
-                guard fitsSelection(rect.size, in: result) else { throw invalidExtent }
-                result = cropFrame(result, to: rect, deletePixels: deletePixels)
-            }
-            if scaling { result = resizeImage(result, to: size, interpolation: interpolation) }
-            guard result.size == size else { throw invalidExtent }
+            result.resolution = resolution
+            return result
         }
-        result.resolution = resolution
-        return (result, transform)
     }
 
     private static func resizedRotatedCrop(_ doc: Document, rotation: RotationGeometry, rect: IntRect, plane: CGRect,

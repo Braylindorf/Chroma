@@ -5,6 +5,26 @@ import Metal
 import Testing
 
 @Suite struct ImageOpsTests {
+    @Test(arguments: [PixelFormat.rgba8, .rgba16u, .rgba16f, .rgba32f])
+    func cropSharesInteriorTilesAndClipsEdgesAtNativePrecision(_ format: PixelFormat) throws {
+        let size = IntSize(width: 768, height: 768)
+        var doc = Document(size: size, pixelFormat: format)
+        let center = TileCoord(x: 1, y: 1)
+        doc.layers[0].withPixels { raster in
+            raster.offset = IntPoint(x: 3, y: 4)
+            raster.surface.fill(premultiplied: SIMD4(0.12345, 0.25, 0.5, 0.75), in: IntRect(x: 257, y: 264, width: 7, height: 11))
+        }
+        let original = try #require(doc.activeLayer?.raster)
+        let frame = IntRect(x: 63, y: 87, width: 612, height: 520)
+        let cropped = try #require(ImageOps.crop(doc, to: frame).activeLayer?.raster)
+        #expect(cropped.surface.tiles[center]?.storage === original.surface.tiles[center]?.storage)
+        #expect(cropped.contentBounds() == IntRect(size: frame.size))
+        for point in [IntPoint(x: -1, y: 1), IntPoint(x: 0, y: -1), IntPoint(x: 612, y: 1), IntPoint(x: 0, y: 520)] {
+            #expect(cropped.pixel(atDocument: point) == .zero)
+            #expect(original.pixel(atDocument: point + frame.origin).w == 1)
+        }
+    }
+
     @Test func featherFollowsTheNewCanvasAfterCroppingOrResizing() throws {
         let size = IntSize(width: 27, height: 23)
         var mask = LayerMask(size: size, fill: 0)

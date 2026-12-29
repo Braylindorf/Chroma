@@ -1,7 +1,15 @@
+import Darwin
+
 extension RasterContent {
-    /// The clip keeps the source grid, so every surviving whole tile can be shared.
     package func clippingExact16(to bounds: IntRect) -> RasterContent {
+        clipping(to: bounds)
+    }
+
+    /// Preserve native samples and the source grid so a crop can share every surviving whole tile.
+    package func clipping(to bounds: IntRect) -> RasterContent {
         var result = self
+        let stride = surface.format.bytesPerPixel
+        let clear = TileStorage.clear(surface.format)
         if let extent = declaredExtent?.offset(by: offset) {
             let clipped = extent.intersection(bounds)
             result.declaredExtent = clipped.isEmpty ? nil : clipped.offset(by: .zero - offset)
@@ -13,18 +21,25 @@ extension RasterContent {
                 result.surface.setTile(nil, at: coord)
             } else if keep != tile {
                 _ = result.surface.editTileBytes(at: coord) { bytes in
-                    let pixels = bytes.assumingMemoryBound(to: UInt64.self)
                     var changed = false
-                    for y in 0..<Tile.size {
-                        for x in 0..<Tile.size where !keep.contains(IntPoint(x: x + tile.x, y: y + tile.y)) {
-                            let index = y * Tile.size + x
-                            if pixels[index] != 0 {
-                                pixels[index] = 0
-                                changed = true
-                            }
-                        }
+                    func erase(_ start: Int, _ count: Int) {
+                        let region = bytes + start * stride
+                        guard count > 0, memcmp(region, clear.baseAddress, count * stride) != 0 else { return }
+                        memset(region, 0, count * stride)
+                        changed = true
                     }
+                    let left = keep.minX - tile.minX, right = keep.maxX - tile.minX
+                    let top = keep.minY - tile.minY, bottom = keep.maxY - tile.minY
+                    erase(0, top * Tile.size)
+                    for y in top..<bottom {
+                        erase(y * Tile.size, left)
+                        erase(y * Tile.size + right, Tile.size - right)
+                    }
+                    erase(bottom * Tile.size, (Tile.size - bottom) * Tile.size)
                     return changed
+                }
+                if result.surface.tiles[coord]?.storage === clear {
+                    result.surface.setTile(nil, at: coord)
                 }
             }
         }
