@@ -141,7 +141,9 @@ import Testing
          {"id":"0B4AE5E1-6E0E-4A86-9E3C-6E6F3E58F3B2","name":"Plain","width":800,"height":600,"resolution":72,
           "colorProfile":"sRGB","pixelFormat":"rgba8","background":"transparent","created":700000000}]
         """
-        let list = DocumentTemplates.decode(Data(old.utf8))
+        let defaults = TestDefaults.make("templates-legacy")
+        defaults.set(Data(old.utf8), forKey: DocumentTemplates.key)
+        let list = DocumentTemplates(defaults: defaults).saved
         #expect(list.count == 2)   // the unreadable entry is skipped, not the whole list
         let poster = try #require(list.first)
         #expect(poster.name == "Old Poster")
@@ -158,6 +160,35 @@ import Testing
         #expect(list[1].background == .transparent && list[1].bitDepth == .eight)
     }
 
+    @Test func partialAndUnreadableTemplateListsAreKeptAcrossEdits() throws {
+        let defaults = TestDefaults.make("templates-unreadable")
+        let key = DocumentTemplates.key, backup = key + ".unreadable"
+        let mixed = Data("""
+        [{"name":"Keep","width":10,"height":10},
+         {"name":"Future","width":12,"height":12,"grayICCVersion":2}]
+        """.utf8)
+        defaults.set(mixed, forKey: key)
+        let list = DocumentTemplates(defaults: defaults)
+        let keep = try #require(list.saved.first)
+        #expect(list.saved.map(\.name) == ["Keep"])
+        #expect(defaults.object(forKey: backup) == nil)
+        list.rename(keep.id, to: "Rename")
+        #expect(defaults.array(forKey: backup) as? [Data] == [mixed])
+        let reloaded = DocumentTemplates(defaults: defaults)
+        let added = reloaded.add(keep)
+        reloaded.remove(added.id)
+        #expect(DocumentTemplates(defaults: defaults).saved.map(\.name) == ["Rename"])
+        #expect(defaults.array(forKey: backup) as? [Data] == [mixed])
+
+        let damaged = Data("[{".utf8)
+        defaults.set(damaged, forKey: key)
+        let empty = DocumentTemplates(defaults: defaults)
+        #expect(empty.saved.isEmpty)
+        empty.add(keep)
+        #expect(defaults.array(forKey: backup) as? [Data] == [mixed, damaged])
+        #expect(DocumentTemplates(defaults: defaults).saved.map(\.name) == ["Keep"])
+    }
+
     @Test func savedTemplatesRememberUnitsAndCustomColor() throws {
         let defaults = TestDefaults.make("templates-units")
         let red = RGBA(r: 0.8, g: 0.1, b: 0.1, a: 1)
@@ -167,6 +198,7 @@ import Testing
         t.pixelAspectRatio = PixelAspectRatio.presets[2]
         t.background = .custom; t.customBackground = red
         DocumentTemplates(defaults: defaults).add(t)
+        #expect(defaults.object(forKey: DocumentTemplates.key + ".unreadable") == nil)
         let back = try #require(DocumentTemplates(defaults: defaults).saved.first)
         #expect(back.unit == .inches && back.sizeSummary == "5.5 × 8.5 in")
         #expect(back.resolutionUnit == .pixelsPerCentimeter)

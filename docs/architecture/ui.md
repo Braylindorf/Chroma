@@ -607,7 +607,7 @@ the old ones, and version a key (`.v2`) when its shape changes.
 | State | Where it is stored | Owner |
 | --- | --- | --- |
 | Dock layout | `UserDefaults` `chroma.workspaceLayout.v2` (migrates `.v1`) | `Workspace/WorkspaceLayout.swift` |
-| New Document templates, last category and units | `chroma.documentTemplates`, `chroma.newDocument.*` | `Dialogs/DocumentTemplates.swift`, `NewDocumentDialog.swift` |
+| New Document templates, last category and units | `chroma.documentTemplates`, `chroma.newDocument.*`. The first save after a partial or failed read appends the original list to `chroma.documentTemplates.unreadable`. | `Dialogs/DocumentTemplates.swift`, `NewDocumentDialog.swift`, `Panels/PresetStorage.swift` |
 | Rulers, grid, guides, units | `chroma.rulerUnit`, `chroma.resolutionUnit`, `chroma.gridSettings`, `chroma.guideAppearance`, `chroma.showRulers`, `chroma.showGrid`, `chroma.showPixelGrid` | `Canvas/CanvasPreferences.swift`, `EditorSession` |
 | Properties aspect lock and open sections | `chroma.properties.canvasAspectLocked`, `chroma.properties.open.<section>` | `Canvas/CanvasPreferences.swift` |
 | Document window tabs and sizing, appearance, history steps (10 to 500) | `chroma.openDocumentsAsTabs`, `chroma.openDocumentsFillScreen`, `ChromaAppearance` (`system`, `light` or `dark`), `chroma.historyLimit` | `Settings/GeneralPreferences.swift` |
