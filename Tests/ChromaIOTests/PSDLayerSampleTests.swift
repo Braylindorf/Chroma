@@ -4,6 +4,33 @@ import Testing
 @testable import ChromaIO
 
 extension PSDDepthTests {
+    @Test func cachedPatternChannelsMatchStreamedSamples() throws {
+        let tile = Pattern(name: "Dots", width: 2, height: 2, rgba8: Data([
+            30, 241, 199, 135, 12, 34, 56, 0, 250, 30, 5, 255, 205, 20, 112, 7
+        ]))
+        let bounds = IntRect(x: -3, y: 9, width: 31, height: 35)
+        let document = Document(size: bounds.size, layers: [])
+        let layout = try PSDColorLayout(document: document, options: .init())
+        for angle in [0.0, 37.0] {
+            let sampler = PatternFill(pattern: tile, scale: 1.5, angle: angle, offset: SIMD2(7, 11)).sampler()
+            let cached = try #require(PSDPixelRows.patternRows(sampler, bounds: bounds, layout: layout))
+            for channel in [3, 0, 1, 2] {
+                for row in 0..<bounds.height {
+                    var actual = Data(count: bounds.width), expected = Data(count: bounds.width)
+                    actual.withUnsafeMutableBytes { cached(channel, row, $0) }
+                    expected.withUnsafeMutableBytes { bytes in
+                        layout.row(width: bounds.width, component: channel, matte: false, opaque: false, into: bytes) {
+                            sampler.pixel(at: IntPoint(x: bounds.x + $0, y: bounds.y + row))
+                        }
+                    }
+                    #expect(actual == expected)
+                }
+            }
+            let large = IntRect(x: 0, y: 0, width: 1025, height: 1024)
+            #expect(PSDPixelRows.patternRows(sampler, bounds: large, layout: layout) == nil)
+        }
+    }
+
     /// One raw, positioned pixel layer. Keep the composite independent of the layer samples.
     func layerFile(depth: Int, mode: Int, channels: [(Int16, Data)], mask: Data = Data()) throws -> Data {
         let width = channels[0].1.count * 8 / depth

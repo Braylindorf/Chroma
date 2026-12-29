@@ -41,6 +41,7 @@ enum PSDWriter {
             } else {
                 labLayer = nil
             }
+            let patternRows = pattern.flatMap { PSDPixelRows.patternRows($0, bounds: bounds, layout: layout) }
             for component in [layout.colorCount] + Array(0..<layout.colorCount) {
                 let length: Int
                 if let inks, !bounds.isEmpty {
@@ -69,6 +70,7 @@ enum PSDWriter {
                 } else if !bounds.isEmpty, gradient != nil || pattern != nil {
                     length = try PSDChannelWriter.writeLayer(to: file, rowBytes: layout.rowBytes(bounds.width),
                                                              rows: bounds.height, depth: depth, large: large) { _, row, output in
+                        if let patternRows { return patternRows(component, row, output) }
                         layout.row(width: bounds.width, component: component, matte: false, opaque: false, into: output) {
                             let point = IntPoint(x: bounds.x + $0, y: bounds.y + row)
                             return pattern?.pixel(at: point) ?? gradient?.color(at: point).premultiplied ?? .zero

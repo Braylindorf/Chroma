@@ -3,6 +3,34 @@ import Darwin
 import Foundation
 
 enum PSDPixelRows {
+    /// Sample a small RGB8 pattern once for all four layer channels. Keep at most
+    /// 4 MiB for the current layer and stream larger fills one plane at a time.
+    static func patternRows(_ pattern: PatternFillSampler, bounds: IntRect, layout: PSDColorLayout) -> PSDChannelWriter.FillRow? {
+        guard layout.mode == .rgb, layout.depth == 8, !bounds.isEmpty, bounds.size.area <= 1 << 20 else { return nil }
+        let width = bounds.width, rowsPerBand = 16
+        let bands = ParallelIO.collect(count: (bounds.height + rowsPerBand - 1) / rowsPerBand) { band in
+            let start = band * rowsPerBand
+            let rows = min(rowsPerBand, bounds.height - start)
+            var data = Data(count: rows * width * 4)
+            data.withUnsafeMutableBytes { bytes in
+                for row in 0..<rows {
+                    for x in 0..<width {
+                        let point = IntPoint(x: bounds.x + x, y: bounds.y + start + row)
+                        let color = RGBA(premultiplied: pattern.pixel(at: point)).simd
+                        for channel in 0..<4 {
+                            PSDColorLayout.store(color[channel], depth: 8, into: bytes, offset: (row * 4 + channel) * width + x)
+                        }
+                    }
+                }
+            }
+            return data
+        }
+        return { channel, row, output in
+            let start = (row % rowsPerBand * 4 + channel) * width
+            bands[row / rowsPerBand].copyBytes(to: output, from: start..<(start + width))
+        }
+    }
+
     static func bounds(_ raster: RasterContent) -> IntRect? {
         if raster.surface.format == .rgba16u { return raster.planeBounds() }
         let tiles = Array(raster.surface.tiles)
