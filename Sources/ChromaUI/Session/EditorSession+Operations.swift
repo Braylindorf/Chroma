@@ -864,6 +864,7 @@ public extension EditorSession {
     func fillSelection(with color: RGBA, opacity: Float = 1, blendMode: BlendMode = .normal, preserveTransparency: Bool = false) {
         endPendingToolEdits()
         if let reason = availability.solidFill { showMessage(reason); return }
+        guard opacity > 0 else { return }
         if paintTarget == .mask {
             recordingPaint(.color(document.constrainColor(color))) {
                 editActiveMask("Fill") { mask, d in

@@ -11,6 +11,59 @@ import Testing
     nonisolated private static let modes = [ColorMode.rgb, .grayscale, .lab, .bitmap]
         .flatMap { mode in mode.supportedDepths.map { (mode, $0) } }
 
+    @Test(arguments: [PixelFormat.rgba8, .rgba16u, .rgba32f], [false, true])
+    func zeroOpacityPreservesSavedStateAndRedo(_ format: PixelFormat, mask: Bool) throws {
+        let edits: [(String, (EditorSession) -> Void)] = [
+            ("Fill", { $0.fillSelection(with: .black, opacity: 0) }),
+            ("Stroke", { $0.strokeSelection(width: 1, color: .black, location: .inside, blendMode: .normal, opacity: 0) }),
+            ("Fill with Pattern", { $0.fillSelection(with: self.solidPattern, opacity: 0) }),
+        ]
+        for (name, edit) in edits {
+            let s = session(format: format, defect: 0.8, mask: mask)
+            s.selectAll()
+            s.markSavedAtCurrentState()
+            s.newLayer()
+            s.undo()
+            if mask { s.paintTarget = .mask }
+            try #require(!s.isDirty && s.history.canRedo)
+            let history = s.history
+            let layer = try #require(s.document.activeLayer)
+            let surface = try #require(layer.raster?.surface)
+            let bytes = surface.tiles.mapValues { $0.withUnsafeBytes { Data($0) } }
+            edit(s)
+            #expect(s.history.current.id == history.current.id, "\(name)")
+            #expect(s.history.entries.map(\.id) == history.entries.map(\.id), "\(name)")
+            #expect(!s.isDirty && s.history.canRedo, "\(name)")
+            let after = try #require(s.document.activeLayer?.raster?.surface)
+            #expect(after.storageRevision == surface.storageRevision, "\(name)")
+            #expect(after.tiles.mapValues { $0.withUnsafeBytes { Data($0) } } == bytes, "\(name)")
+            #expect(s.document.activeLayer?.mask?.revision == layer.mask?.revision, "\(name)")
+
+            s.fillSelection(with: .black, opacity: 1)
+            #expect(s.history.current.name == "Fill", "After \(name)")
+            #expect(s.history.currentIndex == history.currentIndex + 1, "After \(name)")
+            #expect(s.isDirty && !s.history.canRedo, "After \(name)")
+            s.undo()
+            #expect(s.history.current.id == history.current.id && !s.isDirty, "After \(name)")
+        }
+    }
+
+    @Test(arguments: CMYKFormat.allCases)
+    func zeroOpacityInkFillPreservesRedo(_ format: CMYKFormat) throws {
+        let d = Document(size: IntSize(width: 8, height: 8), inkFormat: format, profile: try .generic())
+        let s = EditorSession(document: d, name: "Ink Fill", app: AppModel(), viewDefaults: TestDefaults.make("ink-fill"))
+        s.markSavedAtCurrentState()
+        s.newLayer()
+        s.undo()
+        try #require(!s.isDirty && s.history.canRedo)
+        let history = s.history
+        let revision = try #require(s.document.activeLayer?.inkRaster?.revision)
+        FillDialog.applyInkFill(.black, to: s, opacity: 0, preserve: false)
+        #expect(s.history.entries.map(\.id) == history.entries.map(\.id))
+        #expect(!s.isDirty && s.history.canRedo)
+        #expect(s.document.activeLayer?.inkRaster?.revision == revision)
+    }
+
     @Test(arguments: [50.0, 100, 137, 300])
     func scaledPatternRepeatsAcrossStorageTiles(_ percent: Double) throws {
         let size = IntSize(width: 270, height: 10)

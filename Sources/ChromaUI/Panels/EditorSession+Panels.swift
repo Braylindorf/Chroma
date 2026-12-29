@@ -81,6 +81,7 @@ extension EditorSession {
     func strokeSelection(width: Int, color: RGBA, location: StrokeLocation, blendMode: ChromaCore.BlendMode, opacity: Float) {
         endPendingToolEdits()
         if let reason = availability.stroke { showMessage(reason); return }
+        guard opacity > 0 else { return }
         if paintTarget == .mask {
             recordingPaint(.color(document.constrainColor(color))) {
                 editActiveMask("Stroke") { mask, d in

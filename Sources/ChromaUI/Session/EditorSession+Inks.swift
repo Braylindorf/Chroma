@@ -18,6 +18,7 @@ extension EditorSession {
         guard destination.isValid(in: document), let id = destination.layer,
               let format = document.inkFormat, let layer = document.layer(id), layer.canPaint, document.isEffectivelyVisible(id),
               layer.inkRaster != nil, destination.target == .pixels else { showMessage("Choose an unlocked CMYK pixel layer."); return }
+        guard opacity > 0 else { return }
         let locked = preserveTransparency || layer.locks.contains(.transparency)
         let selection = destination.selection
         let rect = (selection?.bounds ?? document.bounds).intersection(document.bounds)
