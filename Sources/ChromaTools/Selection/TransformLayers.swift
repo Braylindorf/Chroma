@@ -155,18 +155,24 @@ struct TransformLayers {
                 let hasPlace = layer.kind != .adjustment && layer.kind != .solidColor
                     && (layer.kind != .gradientFill || target == .canvasFlip)
                     && (layer.kind != .patternFill || member.movesPattern)
+                let hasOwnGeometry = !layer.isGroup || member.hasLinkedMask || member.movesPatternOverlay
                 if applies && (hasPlace || member.hasLinkedMask) {
                     if !shown && !insideSelection { throw TransformRefusal("“\(layer.name)” is hidden.") }
                     if !leavesLockedBehind, layer.locks.contains(.pixels) { throw TransformRefusal("“\(layer.name)” is locked.") }
                     if layer.locks.contains(.position) { throw TransformRefusal("“\(layer.name)” is position-locked.") }
                     if target == .perspective, let refusal = member.projectiveRefusal { throw refusal }
                     if target == .warp, let refusal = member.warpRefusal { throw refusal }
-                    if !layer.isGroup || member.hasLinkedMask || member.movesPatternOverlay { members.append(member) }
+                    if hasOwnGeometry { members.append(member) }
                 }
                 // Move takes a board as a unit, whatever it holds.
                 if target == .move, applies, layer.artboard != nil { continue }
                 if let children = layer.children {
+                    let before = members.count
                     try collect(children, insideSelection: applies, visible: shown)
+                    // A group's pivot follows its children without giving the group bounds of its own.
+                    if applies, !hasOwnGeometry, layer.psdReferencePoint != nil, members.count > before {
+                        members.append(member)
+                    }
                 }
             }
         }
