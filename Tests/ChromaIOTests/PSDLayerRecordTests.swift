@@ -158,14 +158,18 @@ extension PSDLayerRecordTests {
 }
 
 extension PSDLayerRecordTests {
+    private func emptyVectorMask(fill: UInt8) -> Data {
+        var mask = Data([0, 0, 0, 3, 0, 0, 0, 0, 0, 6]) + Data(count: 24)
+        mask.append(contentsOf: [0, 8, 0, fill])
+        mask.append(Data(count: 22))
+        return mask
+    }
+
     @Test(arguments: [false, true])
     func emptyGradientCache(large: Bool) throws {
         let fill = PSDEffects.writeGradientFill(GradientFill(gradient: .twoColor(.black, .white)))
         let channels = [Int16(-1), 0, 1, 2].map { ($0, Data(count: 2)) }
-        var full = Data([0, 0, 0, 3, 0, 0, 0, 0, 0, 6]) + Data(count: 24)
-        full.append(contentsOf: [0, 8, 0, 1])
-        full.append(Data(count: 22))
-        let blocks = [("GdFl", fill), ("vmsk", full)]
+        let blocks = [("GdFl", fill), ("vmsk", emptyVectorMask(fill: 1))]
         for bottom: Int32 in [-1, 0] {
             let input = try open(large: large, bottom: bottom, channels: channels, blocks: blocks, copies: 10)
             #expect(!input.canSaveInPlace)
@@ -399,6 +403,53 @@ extension PSDLayerRecordTests {
 }
 
 extension PSDLayerRecordTests {
+    @Test(arguments: [false, true], [false, true])
+    func emptyVectorMaskUsesInitialFill(large: Bool, full: Bool) throws {
+        let mask = emptyVectorMask(fill: full ? 1 : 0)
+        let cases: [(LayerKind, [(String, Data)])] = [
+            (.pixels, []), (.solidColor, [("SoCo", PSDAdjustments.solid(.white))]), (.adjustment, [("nvrt", Data())])
+        ]
+        for (kind, blocks) in cases {
+            let channels = [Int16(-1), 0, 1, 2].map { ($0, plane(255)) }
+            let input = try open(large: large, bottom: 16, channels: channels, blocks: blocks + [("vmsk", mask)])
+            #expect(!input.canSaveInPlace)
+            var document = input.document
+            document.layers.insert(Layer(name: "Base", content: .solidColor(.black)), at: 0)
+            func check() {
+                let layer = document.layers.last
+                #expect(layer?.kind == kind)
+                #expect(layer?.vectorMask?.path.subpaths.isEmpty == true)
+                #expect(layer?.vectorMask?.path.initialFill == full)
+                #expect(CPUComposite(document).pixel(at: .zero).x == (full ? 1 : 0), "\(kind)")
+            }
+            check()
+            try withIOTestDirectory { directory in
+                let url = directory.appendingPathComponent(large ? "clip.psb" : "clip.psd")
+                for _ in 0..<2 {
+                    try DocumentIO.writePSD(document, flattened: PixelBuffer(width: 16, height: 16, fill: full ? .white : .black), to: url)
+                    let saved = try DocumentIO.readForEditing(from: url, labProfile: { _ in .sRGB }, labConversion: .init())
+                    #expect(saved.canSaveInPlace)
+                    document = saved.document
+                    check()
+                }
+                let native = directory.appendingPathComponent("clip.chroma")
+                try DocumentIO.writeNative(document, to: native)
+                document = try DocumentIO.read(from: native)
+                check()
+            }
+        }
+    }
+
+    @Test func emptyVectorMaskNeedsAValidInitialFill() throws {
+        let missing = emptyVectorMask(fill: 0).dropLast(26)
+        for bytes in [missing, emptyVectorMask(fill: 2)] {
+            let input = try open(bottom: 16, channels: [(-1, plane(255)), (0, plane(255))], blocks: [("vmsk", bytes)])
+            #expect(!input.canSaveInPlace)
+            #expect(input.document.layers.first?.vectorMask == nil)
+            #expect(CPUComposite(input.document).pixel(at: .zero).w == 1)
+        }
+    }
+
     @Test func firstVectorComponentDeterminesCoverage() throws {
         let canvas = IntRect(size: size)
         var style = LayerStyle()

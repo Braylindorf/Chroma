@@ -562,7 +562,7 @@ enum PSDReader {
                 } else if var vector = vectorMask {
                     vector.adjustments = maskParameters.vector
                     vectorMask = vector
-                    if vector.path.isEmpty { skippedFeature = true }
+                    if vector.path.isEmpty, !explicitInitialFill { skippedFeature = true }
                 } else if hasFillDescriptor && fillEnabled {
                     // Never turn an unreadable outline into a canvas-wide fill.
                     usesCachedShape = hasCache

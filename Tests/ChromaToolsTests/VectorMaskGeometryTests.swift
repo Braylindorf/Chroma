@@ -152,6 +152,20 @@ import Testing
         #expect(vector.density == 0.25 && abs(vector.feather - 18) < 1e-6)
     }
 
+    @Test func firstContourReplacesEmptyMaskFill() throws {
+        let (_, layer) = try curvedFixture()
+        let contour = try #require(layer.vectorMask?.path.subpaths.first)
+        for fill: Bool? in [nil, false, true] {
+            var path = VectorPath(name: "Clip")
+            path.initialFill = fill
+            let mask = try #require(VectorMask(path: path))
+            path.subpaths.append(contour)
+            let drawn = try #require(mask.replacingOutline(with: path))
+            #expect(drawn.path.initialFill == nil)
+            #expect(!drawn.isInverted)
+        }
+    }
+
     @Test func anotherOutlineKeepsDensityAndFeather() throws {
         let (_, layer) = try curvedFixture()
         var mask = try #require(layer.vectorMask)

@@ -114,6 +114,7 @@ enum PSDPathResources {
         }
         var check = records
         var started = false
+        var initialFill: Bool?
         var leadingContinuation = false
         while check.remaining > 0 {
             var record = try check.section(recordBytes)
@@ -127,7 +128,9 @@ enum PSDPathResources {
                 try check.skip(count * recordBytes)
             case 6: break
             case 8:
-                guard try record.u16() <= 1 else { return nil }
+                let flag = try record.u16()
+                guard flag <= 1 else { return nil }
+                initialFill = flag == 1
             case 1, 2, 4, 5: return nil // Detached knot.
             default:
                 guard started else { return nil }
@@ -136,9 +139,13 @@ enum PSDPathResources {
             }
         }
         var path = try read(&records, name: "Vector Mask", size: size)
-        // An initially filled path with no contours reveals the entire fill layer.
-        guard started || path.startsFilled else { return nil }
-        if !started { onRecovery() }
+        if !started {
+            // With no contours, even a zero fill is significant. Missing selector 8
+            // leaves coverage unknown, so keep the existing fallback for that case.
+            guard let initialFill else { return nil }
+            path.initialFill = initialFill
+            if !explicitInitialFill { onRecovery() }
+        }
         // Selector 8 describes the empty mask. Once drawn, the first component
         // establishes coverage. A leading Subtract cuts a hole, Intersect keeps
         // its interior, and Combine and Exclude both start on an empty plane.
@@ -200,7 +207,8 @@ enum PSDPathResources {
     static func writeVectorMask(_ mask: VectorMask, size: IntSize, allowingProjectedOutline: Bool = false) throws -> Data? {
         // As on read, every contour needs at least one anchor.
         guard let path = mask.affinePath ?? (allowingProjectedOutline ? mask.outline : nil),
-              !path.subpaths.isEmpty, path.subpaths.allSatisfy({ !$0.anchors.isEmpty }) else { return nil }
+              !path.subpaths.isEmpty || path.initialFill != nil,
+              path.subpaths.allSatisfy({ !$0.anchors.isEmpty }) else { return nil }
         var data = Data()
         data.appendBE(UInt32(3))
         let flags: UInt32 = (mask.isLinked ? 0 : 2) | (mask.isEnabled ? 0 : 4)
