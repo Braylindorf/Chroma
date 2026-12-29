@@ -103,6 +103,40 @@ import Testing
         #expect(ctx.commits == ["Move"])
     }
 
+    @Test func aGroupPivotFollowsItsChildrenThroughNudgeAndFreeTransform() throws {
+        let child = Layer.pixels("Subject", buffer: PixelBuffer(width: 20, height: 20, fill: selectionRed),
+                                 at: IntPoint(x: 10, y: 10))
+        var group = Layer.group("Group", children: [child])
+        group.psdReferencePoint = SIMD2(12.125, 16.625)
+        let ctx = SelectionTestContext(Document(size: size, layers: [group]))
+        let move = ctx.tool(for: .move)
+        #expect(move.keyDown(.right, modifiers: .shift, ctx))
+        #expect(ctx.document.layer(child.id)?.raster?.offset == IntPoint(x: 20, y: 10))
+        #expect(ctx.document.layer(group.id)?.psdReferencePoint == SIMD2(22.125, 16.625))
+
+        ctx.options.selection.interpolation = .nearestNeighbor
+        SelectionTools.beginFreeTransform(ctx)
+        try #require(move.hasPendingState)
+        move.mouseDown(pointer(40, 30), ctx)
+        move.mouseUp(pointer(60, 50), ctx)
+        #expect(move.keyDown(.return, modifiers: [], ctx))
+        #expect(ctx.committedDocument.layer(child.id)?.raster?.contentBounds() == IntRect(x: 20, y: 10, width: 40, height: 40))
+        #expect(ctx.committedDocument.layer(group.id)?.psdReferencePoint == SIMD2(24.25, 23.25))
+        #expect(ctx.commits == ["Move", "Free Transform"])
+    }
+
+    @Test func aPivotAloneCannotMoveOrTransformAnEmptyGroup() {
+        var group = Layer.group("Empty")
+        group.psdReferencePoint = SIMD2(12.125, 16.625)
+        let ctx = SelectionTestContext(Document(size: size, layers: [group]))
+        let move = ctx.tool(for: .move)
+        #expect(move.keyDown(.right, modifiers: [], ctx))
+        SelectionTools.beginFreeTransform(ctx)
+        #expect(!move.hasPendingState)
+        #expect(ctx.document.layer(group.id)?.psdReferencePoint == group.psdReferencePoint)
+        #expect(ctx.commits.isEmpty)
+    }
+
     @Test func pivotFollowsProjectionAndTheReachableWarpSurface() throws {
         let rect = IntRect(x: 8, y: 4, width: 40, height: 20)
         let quad = [CGPoint.zero, CGPoint(x: 40, y: 0), CGPoint(x: 30, y: 20), CGPoint(x: 10, y: 20)]

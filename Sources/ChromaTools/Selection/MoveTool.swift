@@ -533,7 +533,12 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
                            || layer.mask?.isLinked == true || layer.vectorMask?.isLinked == true) {
                 result.append(layer.id)
             }
-            if let children = layer.children { result += movable(in: children, selected: selected, parentSelected: applies) }
+            if let children = layer.children {
+                // A pivot follows the moving children, even on a group with no linked mask or pattern of its own.
+                let carriesPivot = applies && result.isEmpty && layer.psdReferencePoint != nil
+                result += movable(in: children, selected: selected, parentSelected: applies)
+                if carriesPivot, !result.isEmpty { result.append(layer.id) }
+            }
             return result
         }
     }
