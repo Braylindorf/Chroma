@@ -11,27 +11,37 @@ import Testing
     ]))
     let size = IntSize(width: 32, height: 20)
     let fill = PatternFill(pattern: pattern, scale: 1.33, angle: 13, offset: SIMD2(1, -3))
-    let layer = Layer(name: "Pattern Fill", content: .patternFill(fill))
-    let doc = Document(size: size, pixelFormat: .rgba32f, layers: [layer])
+    var smooth = fill
+    smooth.placement.usesPixelGrid = nil
     let point = IntPoint(x: 13, y: 6)
-    let expected = CPUComposite(doc).pixel(at: point)
+    let smoothExpected = CPUComposite(Document(size: size, pixelFormat: .rgba32f,
+                                               layers: [Layer(name: "Smooth", content: .patternFill(smooth))])).pixel(at: point)
     let crop = IntRect(x: 4, y: 2, width: 22, height: 14)
-    for (output, destination) in [
-        (ImageOps.crop(doc, to: crop), point - crop.origin),
-        (ImageOps.resizeCanvas(doc, to: IntSize(width: 40, height: 28), anchor: .center, fill: nil), point + IntPoint(x: 4, y: 4)),
-        (ImageOps.resizeImage(doc, to: IntSize(width: 96, height: 100), interpolation: .bicubic),
-         IntPoint(x: point.x * 3 + 1, y: point.y * 5 + 2)),
-        (ImageOps.flipCanvas(doc, horizontal: true), IntPoint(x: size.width - 1 - point.x, y: point.y)),
-        (ImageOps.flipLayer(doc, layer.id, horizontal: false), IntPoint(x: point.x, y: size.height - 1 - point.y)),
-        (ImageOps.rotateCanvas(doc, .clockwise90), IntPoint(x: size.height - 1 - point.y, y: point.x))
-    ] {
-        guard case .patternFill(let edited)? = output.layer(layer.id)?.content else {
-            Issue.record("Expected a live pattern fill")
-            continue
+
+    for source in [fill, smooth] {
+        let layer = Layer(name: "Pattern Fill", content: .patternFill(source))
+        let doc = Document(size: size, pixelFormat: .rgba32f, layers: [layer])
+        let expected = CPUComposite(doc).pixel(at: point)
+        for (output, destination, stretches) in [
+            (ImageOps.crop(doc, to: crop), point - crop.origin, false),
+            (ImageOps.resizeCanvas(doc, to: IntSize(width: 40, height: 28), anchor: .center, fill: nil), point + IntPoint(x: 4, y: 4), false),
+            (ImageOps.resizeImage(doc, to: IntSize(width: 96, height: 100), interpolation: .bicubic),
+             IntPoint(x: point.x * 3 + 1, y: point.y * 5 + 2), true),
+            (ImageOps.flipCanvas(doc, horizontal: true), IntPoint(x: size.width - 1 - point.x, y: point.y), false),
+            (ImageOps.flipLayer(doc, layer.id, horizontal: false), IntPoint(x: point.x, y: size.height - 1 - point.y), false),
+            (ImageOps.rotateCanvas(doc, .clockwise90), IntPoint(x: size.height - 1 - point.y, y: point.x), false)
+        ] {
+            guard case .patternFill(let edited)? = output.layer(layer.id)?.content else {
+                Issue.record("Expected a live pattern fill")
+                continue
+            }
+            #expect(edited.storage === source.storage)
+            // Skewed or nonuniformly stretched placements use the smooth periodic pyramid while preserving repeat phase.
+            #expect(edited.drawsOnPixelGrid == (source.placement.usesPixelGrid == true && !stretches))
+            let reference = stretches ? smoothExpected : expected
+            let pixel = CPUComposite(output).pixel(at: destination)
+            #expect((0..<4).allSatisfy { abs(pixel[$0] - reference[$0]) < 0.000002 })
         }
-        #expect(edited.storage === fill.storage)
-        let pixel = CPUComposite(output).pixel(at: destination)
-        #expect((0..<4).allSatisfy { abs(pixel[$0] - expected[$0]) < 0.000002 })
     }
 }
 

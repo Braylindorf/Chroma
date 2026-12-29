@@ -424,3 +424,49 @@ func enlargedPatternsResizeBeforeAnObliqueTurn(overlay: Bool) throws {
         }
     }
 }
+
+/// Nonuniformly stretching an enlarged oblique pattern switches it from the turned pixel grid to the
+/// smooth periodic pyramid while preserving repeat phase identically across CPU and both Metal backends.
+@Test(arguments: frameBackends)
+func nonuniformlyStretchedTurnedPatternAgreesAcrossBackends(backend: String) throws {
+    let context = try MetalContext(frameBackend: backend)
+    if backend == "metal4" { try #require(context.metal4Frames != nil) }
+    let pattern = Pattern(name: "Lattice", width: 3, height: 2, rgba8: Data([
+        255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255,
+        128, 0, 0, 255, 0, 128, 0, 255, 0, 0, 128, 255
+    ]))
+    let fill = PatternFill(pattern: pattern, scale: 1.33, angle: 13, offset: SIMD2(1, -3))
+    let stretched = fill.applying(CGAffineTransform(scaleX: 3, y: 5))
+    var smooth = fill
+    smooth.placement.usesPixelGrid = nil
+    #expect(fill.drawsOnPixelGrid)
+    #expect(!stretched.drawsOnPixelGrid)
+
+    let compositor = Compositor(context: context)
+    let beforeDoc = Document(size: IntSize(width: 32, height: 20), pixelFormat: .rgba32f,
+                             layers: [Layer(name: "Fill", content: .patternFill(fill))])
+    let afterDoc = Document(size: IntSize(width: 96, height: 100), pixelFormat: .rgba32f,
+                            layers: [Layer(name: "Fill", content: .patternFill(stretched))])
+    let smoothDoc = Document(size: IntSize(width: 32, height: 20), pixelFormat: .rgba32f,
+                             layers: [Layer(name: "Smooth", content: .patternFill(smooth))])
+
+    let src = IntPoint(x: 13, y: 6), dst = IntPoint(x: src.x * 3 + 1, y: src.y * 5 + 2)
+    let beforeCPU = CPUComposite(beforeDoc).pixel(at: src)
+    let afterCPU = CPUComposite(afterDoc).pixel(at: dst)
+    let smoothCPU = CPUComposite(smoothDoc).pixel(at: src)
+    expectPixel(afterCPU, smoothCPU, tolerance: 0.000002)
+
+    let beforeGPU = try compositor.samplePrecise(beforeDoc, in: IntRect(x: src.x, y: src.y, width: 1, height: 1)).colors[0]
+    let afterGPU = try compositor.samplePrecise(afterDoc, in: IntRect(x: dst.x, y: dst.y, width: 1, height: 1)).colors[0]
+    expectPixel(beforeGPU, beforeCPU, tolerance: 0.0001)
+    expectPixel(afterGPU, afterCPU, tolerance: 0.0001)
+
+    let beforeDisplay = try readPrivateDrawable(
+        try compositor.renderForDisplay(beforeDoc, dirty: nil, target: CanvasTarget(rect: beforeDoc.bounds, grid: .full)),
+        compositor: compositor)
+    let afterDisplay = try readPrivateDrawable(
+        try compositor.renderForDisplay(afterDoc, dirty: nil, target: CanvasTarget(rect: afterDoc.bounds, grid: .full)),
+        compositor: compositor)
+    expectPixel(beforeDisplay.pixel(src.x, src.y), beforeCPU, tolerance: 0.001)
+    expectPixel(afterDisplay.pixel(dst.x, dst.y), afterCPU, tolerance: 0.001)
+}
