@@ -4,6 +4,7 @@ import AppKit
 import ChromaCore
 import ChromaIO
 import ChromaRender
+import ChromaTools
 import UniformTypeIdentifiers
 
 /// Error and confirmation alerts (sheets on a window when there is one).
@@ -521,8 +522,9 @@ public enum DocumentActions {
         saveAs(s, format: initial ?? .chroma, completion: completion)
     }
 
-    private static func saveAs(_ s: EditorSession, format initial: SaveFormat, completion: ((Bool) -> Void)?) {
-        let panel = NSSavePanel()
+    static func prepareSavePanel(_ panel: NSSavePanel, for s: EditorSession, format initial: SaveFormat) -> FormatPicker {
+        // A crop already submitted with Return can change which formats fit.
+        SelectionTools.finishSubmittedCrop(in: s)
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
         // The display name is the stem. It can itself end in a recognized extension.
@@ -533,6 +535,12 @@ public enum DocumentActions {
         }
         let picker = FormatPicker(panel: panel, selected: initial, document: s.committedDocument)
         panel.accessoryView = picker.view
+        return picker
+    }
+
+    private static func saveAs(_ s: EditorSession, format initial: SaveFormat, completion: ((Bool) -> Void)?) {
+        let panel = NSSavePanel()
+        let picker = prepareSavePanel(panel, for: s, format: initial)
 
         let finish: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let url = panel.url?.resolvingSymlinksInPath() else { completion?(false); return }

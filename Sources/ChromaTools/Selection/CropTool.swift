@@ -251,6 +251,7 @@ package final class CropTool: Tool, SnapFeedbackProviding {
     private func startCrop(_ ctx: any ToolContext, allowingDeferredCommit: Bool) {
         guard job == nil else { return }
         ctx.finishReleasedPaint()
+        SelectionTools.finishMatches(in: ctx)
         dropStaleFrame(ctx)
         let frame = displayedFrame(ctx)
         let doc = ctx.document

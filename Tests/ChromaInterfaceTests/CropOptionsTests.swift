@@ -90,6 +90,44 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true])
+    func cropIncludesThePrecedingColorMatch(similar: Bool) throws {
+        let size = IntSize(width: 800, height: 600)
+        var document = Document(size: size, background: .white)
+        document.selection = Selection(rect: IntRect(x: 50, y: 60, width: 5, height: 5), canvas: size)
+        let s = makeSession(document)
+        let tool = s.activeTool
+        tool.mouseDown(event(.zero, in: s), s)
+        tool.mouseUp(event(CGPoint(x: 40, y: 50), in: s), s)
+        s.growSelection(similar: similar)
+        try #require(s.tool(for: .magicWand).hasPendingState)
+        try #require(tool.keyDown(.return, modifiers: [], s))
+        s.endPendingToolEdits()
+        #expect(s.document.size == IntSize(width: 760, height: 550))
+        #expect(s.document.selection?.bounds == s.document.bounds)
+        #expect(s.history.entries.dropFirst().map(\.name) == [similar ? "Similar" : "Grow", "Crop"])
+        s.undo()
+        #expect(s.document.selection?.bounds == document.bounds)
+        s.undo()
+        #expect(s.document.selection == document.selection)
+    }
+
+    @Test(arguments: [29_999, 30_001])
+    func savePanelUsesSubmittedCropDimensions(width: Int) throws {
+        let size = IntSize(width: 60_000 - width, height: 10)
+        let s = makeSession(Document(size: size, background: nil))
+        s.options.selection.cropOutput.width = Double(width)
+        s.options.selection.cropOutput.height = 10
+        try #require(s.activeTool.keyDown(.return, modifiers: [], s))
+        try #require(s.activeTool.hasPendingState)
+        let panel = NSSavePanel()
+        let picker = DocumentActions.prepareSavePanel(panel, for: s, format: .psd)
+        let expected: SaveFormat = width > 30_000 ? .psb : .psd
+        #expect(picker.selected == expected)
+        #expect(panel.nameFieldStringValue == "Crop." + expected.rawValue)
+        #expect(s.committedDocument.size.width == width)
+    }
+
     @Test func oversizedCropIsRefusedBeforeSubmission() {
         let size = IntSize(width: 800, height: 600)
         let s = makeSession(Document(size: size))
