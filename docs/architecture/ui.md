@@ -607,7 +607,7 @@ the old ones, and version a key (`.v2`) when its shape changes.
 | State | Where it is stored | Owner |
 | --- | --- | --- |
 | Dock layout | `UserDefaults` `chroma.workspaceLayout.v2` (migrates `.v1`) | `Workspace/WorkspaceLayout.swift` |
-| New Document templates, last category and units | `chroma.documentTemplates`, `chroma.newDocument.*` | `Dialogs/DocumentTemplates.swift`, `NewDocumentDialog.swift` |
+| New Document templates, last category and units | `chroma.documentTemplates`, `chroma.newDocument.*`. The first save after a partial or failed read appends the original list to `chroma.documentTemplates.unreadable`. | `Dialogs/DocumentTemplates.swift`, `NewDocumentDialog.swift`, `Panels/PresetStorage.swift` |
 | Rulers, grid, guides, units | `chroma.rulerUnit`, `chroma.resolutionUnit`, `chroma.gridSettings`, `chroma.guideAppearance`, `chroma.showRulers`, `chroma.showGrid`, `chroma.showPixelGrid` | `Canvas/CanvasPreferences.swift`, `EditorSession` |
 | Properties aspect lock and open sections | `chroma.properties.canvasAspectLocked`, `chroma.properties.open.<section>` | `Canvas/CanvasPreferences.swift` |
 | Document window tabs and sizing, appearance, history steps (10 to 500) | `chroma.openDocumentsAsTabs`, `chroma.openDocumentsFillScreen`, `ChromaAppearance` (`system`, `light` or `dark`), `chroma.historyLimit` | `Settings/GeneralPreferences.swift` |
@@ -630,6 +630,13 @@ missing one can be located again. Add, Move To, drops and Locate keep one refere
 each project. If the path is already there, its existing reference moves to the requested folder, including
 the original subfolder of a moved tree. Removing anything from a project or from Recent never touches the
 file on disk. The store path includes the bundle ID, so the probe and benchmark copies of the app keep their own.
+Only the latest outstanding lookup for a file can update its path, bookmark or missing flag. Locate and
+opening a file supersede any pending check for that reference.
+
+An absent project store starts an empty library. If decoding fails, Chroma moves the original to a unique
+`Projects.unreadable-<UUID>.json` beside it before saving new projects. If reading or moving fails, the
+Start window warns that project changes stay in memory for this session and leaves the store untouched.
+
 Guide positions belong to the `Document`, guide appearance is an app preference, and
 `EditorSession.showGuides` controls visibility per window.
 

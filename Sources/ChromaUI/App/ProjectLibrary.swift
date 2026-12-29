@@ -51,10 +51,13 @@ final class ProjectLibrary {
     private(set) var files: [ProjectFile] = []
     /// Files whose document couldn't be found at the last check.
     private(set) var missing: Set<UUID> = []
-    /// Set when the store couldn't be read (it is kept aside, never overwritten); shown on the Start window.
+    /// Read, recovery and write errors shown on the Start window.
     private(set) var storageProblem: String?
 
     @ObservationIgnored let storeURL: URL
+    @ObservationIgnored private var canSave = true
+    /// Only outstanding lookups need a token. A newer check supersedes even a check of the same path.
+    @ObservationIgnored private var pendingLookups: [UUID: UUID] = [:]
 
     /// Application Support/<bundle id>/Projects.json, so a private-ID build (probes, previews) keeps its own.
     static var defaultStoreURL: URL {
@@ -290,6 +293,7 @@ final class ProjectLibrary {
                 destinations[path] = i
             }
             if let url {
+                pendingLookups[files[target].id] = nil
                 files[target].path = path
                 files[target].bookmark = Self.bookmark(for: url)
                 missing.remove(files[target].id)
@@ -319,13 +323,15 @@ final class ProjectLibrary {
 
     /// Checks every document of a project off the main thread (bookmarks can touch the disk), then updates
     /// paths and the missing set.
-    func refresh(project id: UUID) async {
+    func refresh(project id: UUID, locate: @escaping @Sendable (String, Data?) -> Lookup = ProjectLibrary.locate) async {
         let work = files.filter { $0.projectID == id }.map { ($0.id, $0.path, $0.bookmark) }
         guard !work.isEmpty else { return }
+        let token = UUID()
+        for (fileID, _, _) in work { pendingLookups[fileID] = token }
         let results = await Task.detached(priority: .utility) {
-            work.map { ($0.0, ProjectLibrary.locate(path: $0.1, bookmark: $0.2)) }
+            work.map { ($0.0, locate($0.1, $0.2)) }
         }.value
-        apply(results)
+        apply(results.filter { pendingLookups[$0.0] == token })
     }
 
     /// The result of looking for a document.
@@ -373,6 +379,7 @@ final class ProjectLibrary {
         }
         var changed = false
         for (id, lookup) in results {
+            pendingLookups[id] = nil // Synchronous resolve also supersedes background work.
             let index = results.count == 1 ? files.firstIndex { fileID($0) == id } : indices[id]
             guard let i = index else { continue }
             switch lookup {
@@ -413,7 +420,16 @@ final class ProjectLibrary {
     }
 
     private func load() {
-        guard let data = try? Data(contentsOf: storeURL) else { return }
+        let data: Data
+        do {
+            data = try Data(contentsOf: storeURL)
+        } catch CocoaError.fileReadNoSuchFile {
+            return
+        } catch {
+            canSave = false
+            storageProblem = "Chroma couldn't read your projects. Project changes won't be saved this session. \(error.localizedDescription)"
+            return
+        }
         do {
             let store = try JSONDecoder().decode(Store.self, from: data)
             projects = store.projects
@@ -426,14 +442,19 @@ final class ProjectLibrary {
             for i in files.indices where files[i].folderID.map({ !folderIDs.contains($0) }) ?? false { files[i].folderID = nil }
         } catch {
             // Keep the unreadable file for recovery rather than overwriting it on the next save.
-            let aside = storeURL.deletingPathExtension()
-                .appendingPathExtension("unreadable-\(Int(Date().timeIntervalSince1970)).json")
-            try? FileManager.default.moveItem(at: storeURL, to: aside)
-            storageProblem = "Chroma couldn't read your projects, so it set the file aside as “\(aside.lastPathComponent)”."
+            let aside = storeURL.deletingPathExtension().appendingPathExtension("unreadable-\(UUID().uuidString).json")
+            do {
+                try FileManager.default.moveItem(at: storeURL, to: aside)
+                storageProblem = "Chroma couldn't read your projects, so it set the file aside as “\(aside.lastPathComponent)”."
+            } catch {
+                canSave = false
+                storageProblem = "Chroma couldn't set aside the unreadable projects file. Project changes won't be saved this session. \(error.localizedDescription)"
+            }
         }
     }
 
     private func save() {
+        guard canSave else { return }
         let store = Store(projects: projects, folders: folders, files: files)
         do {
             try FileManager.default.createDirectory(at: storeURL.deletingLastPathComponent(), withIntermediateDirectories: true)
