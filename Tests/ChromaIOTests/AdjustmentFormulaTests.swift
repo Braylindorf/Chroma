@@ -136,10 +136,29 @@ import Testing
         #expect(DocumentIO.psdSaveLosses(in: Self.document([.vibrance(earlier)])).isEmpty)
     }
 
+    @Test func colorizeKeepsItsOwnFormulaAlongsideOtherAdjustments() throws {
+        let data = Data(#"{"colorize":true,"hue":0,"saturation":100,"lightness":0}"#.utf8)
+        let old = try JSONDecoder().decode(HueSaturationParams.self, from: data)
+        #expect(old.usesEarlierFormula)
+        var current = old
+        current.usesEarlierFormula = false
+        let earlier = Adjustment.hueSaturation(old), tint = Adjustment.hueSaturation(current)
+        let original = Self.document([earlier, Self.inked, tint])
+        let reopened = try NativeDocument.read(Self.file(original).data)
+        #expect(Self.adjustments(reopened) == [earlier, Self.inked, tint])
+        #expect(DocumentIO.psdSaveLosses(in: reopened) == [.earlierFormulas])
+        #expect(try Self.file(Self.document([tint])).features == ["adjustment-formulas"])
+        #expect(try Self.file(Self.document([earlier])).features == nil)
+        for (adjustment, red) in [(earlier, Float(0.3207)), (tint, 0.45)] {
+            let drawn = CPUComposite(Self.document([adjustment])).pixel(at: .zero)
+            #expect(abs(drawn.x - red) < 1e-5 && drawn.y == 0 && drawn.z == 0)
+        }
+    }
+
     @Test func settingsThatLookTheSameNeedNoDeclaration() throws {
         var shifted = HueSaturationParams(), colorize = HueSaturationParams()
         (shifted.hue, shifted.saturation, shifted[.blues].hue) = (40, -20, 12)
-        (colorize.colorize, colorize.lightness) = (true, 30)
+        (colorize.colorize, colorize.lightness) = (true, 100)
         var legacy = BrightnessContrastParams(contrast: -40)
         legacy.useLegacy = true
         var inks = SelectiveColorParams(), black = SelectiveColorParams()

@@ -208,9 +208,12 @@ extension ShaderSources {
             return adj_rgb(hsl);
         }
         case 5: {
-            float3 hsl = adj_hsl(c);
-            if (p[0].w) hsl = float3(p[0].x, saturate(p[0].y), chroma_luma(c));
-            else {
+            float3 hsl;
+            if (p[0].w) {
+                float level = p[0].w < 0 ? chroma_luma(c) : (adj_max(c) + adj_min(c)) * 0.5f;
+                hsl = float3(p[0].x, saturate(p[0].y), level);
+            } else {
+                hsl = adj_hsl(c);
                 hsl.x += p[0].x;
                 hsl.y = saturate(hsl.y + hsl.y * p[0].y);
             }

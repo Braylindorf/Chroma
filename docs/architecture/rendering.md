@@ -790,7 +790,8 @@ add up the weighted shifts, skipping them for neutral pixels. Lightness comes fi
 ±100, moves every channel toward the color's own largest channel, or its smallest when negative, so a dark color never gets
 brighter than its brightest channel. Master Lightness then mixes in white or black. The summed hue and saturation shifts
 turn and scale the result. A positive saturation shift `a` divides the saturation by `1 − a`, up to full strength, and a
-negative one multiplies it by `1 + a`. Colorize sets hue and saturation and applies Lightness to the L of HSL.
+negative one multiplies it by `1 + a`. Colorize replaces hue and saturation and applies Lightness to the
+average of the largest and smallest channels (HSL lightness). The earlier Colorize formula starts from luma.
 Colorize and Master-only settings use a single parameter row. Other settings add two rows per active range.
 For Hue/Saturation, `usesEarlierFormula` selects separate shader operations that apply the summed Lightness to the L of HSL after the other shifts and multiply Saturation in both directions.
 The ranged shader uses precise division for hue and fade weights to keep narrow fades aligned

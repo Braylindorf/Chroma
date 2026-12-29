@@ -320,13 +320,16 @@ one, `Adjustment.dependsOnFormula`. Those are:
 
 - Vibrance with positive Vibrance or nonzero Saturation
 - Hue/Saturation with a Lightness other than 0 or a positive Saturation in Master or a range, and Colorize off
+- Hue/Saturation with Colorize on, unless Lightness is −100 or 100
 - Brightness/Contrast with either amount set and Use Legacy off
 - Selective Color with Black and another ink set in the same color range
 
 In a file without the declaration the reader sets `usesEarlierFormula` on such layers, so they look as they did when the file
 was saved. The writer stores that as `earlierFormula` with the settings, except for Vibrance. Vibrance instead
 stores `linearLight` for the current formula. A missing key keeps HSL even if a different adjustment needed
-the declaration. PSD has no place for the earlier formula, so `psdSaveLosses` lists it.
+the declaration. Colorize writes `earlierFormula` explicitly for both formulas. A missing key keeps
+luma for Colorize even alongside a layer that uses the current formula.
+PSD has no place for the earlier formula, so `psdSaveLosses` lists it.
 Save therefore asks before it writes over a [PSD or PSB without Version Info](#psd-and-psb-fidelity) that has such a layer.
 Reset replaces the settings with defaults that use the current formula. Undo brings the earlier one back with the settings.
 

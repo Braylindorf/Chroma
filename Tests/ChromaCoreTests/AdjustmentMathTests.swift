@@ -140,6 +140,31 @@ import Testing
         check(.colorBalance(balance), SIMD3(repeating: 0.5), SIMD3(0.6402, 0.4402, 0.4402))
     }
 
+    /// RGB8 swatches from the four masked strips of a PSD and its merged image.
+    @Test(arguments: [
+        (31, 100, -47, SIMD3(5, 4, 247), SIMD3(134, 69, 0)),
+        (-106, 25, 46, SIMD3(87, 255, 44), SIMD3(190, 184, 212)),
+        (-154, 66, -24, SIMD3(5, 3, 247), SIMD3(33, 103, 158)),
+        (-118, 45, 14, SIMD3(255, 250, 9), SIMD3(105, 102, 197)),
+    ] as [(Float, Float, Float, SIMD3<Float>, SIMD3<Float>)])
+    func colorizeMatchesMergedSwatches(_ hue: Float, _ saturation: Float, _ lightness: Float,
+                                       _ before: SIMD3<Float>, _ after: SIMD3<Float>) {
+        var p = HueSaturationParams()
+        (p.colorize, p.hue, p.saturation, p.lightness) = (true, hue, saturation, lightness)
+        check(.hueSaturation(p), before / 255, after / 255, tolerance: 3 / 255)
+    }
+
+    @Test func colorizeUsesTheSameLightnessForGrayAndColorRamps() {
+        var p = HueSaturationParams()
+        (p.colorize, p.hue, p.saturation) = (true, 120, 100)
+        for step in 0...16 {
+            let t = Float(step) / 16, span = min(t, 1 - t)
+            let green = SIMD3(t - span, t + span, t - span)
+            check(.hueSaturation(p), SIMD3(repeating: t), green)
+            check(.hueSaturation(p), SIMD3(t - span, t, t + span), green)
+        }
+    }
+
     @Test func hueSaturationReadsAndWritesMasterOnlyData() throws {
         let old = Data(#"{"colorize":false,"hue":37,"lightness":-4,"saturation":22}"#.utf8)
         var decoded = try JSONDecoder().decode(HueSaturationParams.self, from: old)

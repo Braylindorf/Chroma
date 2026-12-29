@@ -383,7 +383,9 @@ import Testing
         var strong = ranged, vivid = HueSaturationParams()
         (strong.saturation, vivid.saturation) = (45, 100)
         strong[.yellows].saturation = 80
-        return formulas([ranged, master, lighter, mixed, light, strong, vivid].map(Adjustment.hueSaturation))
+        var tint = lighter
+        tint.colorize = true
+        return formulas([ranged, master, lighter, mixed, light, strong, vivid, tint].map(Adjustment.hueSaturation))
     }
 
     private func rangedHue() throws -> Adjustment {

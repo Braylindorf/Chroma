@@ -181,12 +181,12 @@ public enum AdjustmentMath {
                 }
             }
             return { c, _ in
-                var hsl = toHSL(c)
+                var hsl: SIMD3<Float>
                 if p.colorize {
-                    hsl.x = p.hue / 360
-                    hsl.y = clamp(p.saturation / 100, 0, 1)
-                    hsl.z = luma(c)
+                    let light = p.usesEarlierFormula ? luma(c) : (c.max() + c.min()) * 0.5
+                    hsl = SIMD3(p.hue / 360, clamp(p.saturation / 100, 0, 1), light)
                 } else {
+                    hsl = toHSL(c)
                     hsl.x += p.hue / 360
                     hsl.y = saturate(hsl.y, p.saturation / 100)
                 }

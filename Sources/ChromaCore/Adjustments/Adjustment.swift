@@ -78,14 +78,10 @@ public struct HueSaturationParams: Codable, Sendable, Equatable {
     public var lightness: Float = 0     // −100…100
     public var colorize = false
     private var rangeEdits: [HueSaturationRange: HueSaturationRangeEdit]?
-    private var earlierFormula: Bool?
     public init() {}
 
-    /// Applies Lightness to the L of HSL after the other shifts and at most doubles Saturation. Set on layers read from files that were drawn that way.
-    public var usesEarlierFormula: Bool {
-        get { earlierFormula == true }
-        set { earlierFormula = newValue ? true : nil }
-    }
+    /// Keeps luma for Colorize, or applies Lightness after the other shifts and at most doubles Saturation.
+    public var usesEarlierFormula = false
 
     private enum CodingKeys: String, CodingKey {
         case hue, saturation, lightness, colorize, earlierFormula
@@ -98,10 +94,21 @@ public struct HueSaturationParams: Codable, Sendable, Equatable {
         saturation = try values.decode(Float.self, forKey: .saturation)
         lightness = try values.decode(Float.self, forKey: .lightness)
         colorize = try values.decode(Bool.self, forKey: .colorize)
-        usesEarlierFormula = try values.decodeIfPresent(Bool.self, forKey: .earlierFormula) ?? false
+        // A file can already declare the current Master and range formulas but still use luma for Colorize.
+        usesEarlierFormula = try values.decodeIfPresent(Bool.self, forKey: .earlierFormula) ?? colorize
         if let edits = try values.decodeIfPresent([HueSaturationRange: HueSaturationRangeEdit].self, forKey: .rangeEdits) {
             for (range, edit) in edits { self[range] = edit }
         }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(hue, forKey: .hue)
+        try values.encode(saturation, forKey: .saturation)
+        try values.encode(lightness, forKey: .lightness)
+        try values.encode(colorize, forKey: .colorize)
+        try values.encodeIfPresent(rangeEdits, forKey: .rangeEdits)
+        if colorize || usesEarlierFormula { try values.encode(usesEarlierFormula, forKey: .earlierFormula) }
     }
 
     /// Unedited ranges use their default boundaries and have zero shifts.
@@ -237,7 +244,8 @@ extension Adjustment {
         case .vibrance(let p): p.vibrance > 0 || p.saturation != 0
         case .brightnessContrast(let p): !p.useLegacy && (p.brightness != 0 || p.contrast != 0)
         case .hueSaturation(let p):
-            !p.colorize && (p.lightness != 0 || p.saturation > 0 || p.activeRanges.contains { $0.shift.z != 0 || $0.shift.y > 0 })
+            p.colorize ? abs(p.lightness) != 100
+                : p.lightness != 0 || p.saturation > 0 || p.activeRanges.contains { $0.shift.z != 0 || $0.shift.y > 0 }
         case .selectiveColor(let p): p.ranges.values.contains { $0.w != 0 && ($0.x != 0 || $0.y != 0 || $0.z != 0) }
         default: false
         }
