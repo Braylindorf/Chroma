@@ -46,10 +46,17 @@ extension Compositor {
         return found
     }
 
-    /// Bound sparse documents by occupied tiles, allowing for all the effects on the way up the tree.
+    /// Bound sparse documents by occupied tiles and cached shape outlines, allowing for all the effects on the way up the tree.
     /// Return nil when procedural content could paint anywhere.
     private static func possibleTrimTiles(in document: Document) -> Set<TileCoord>? {
         var tiles = Set<TileCoord>()
+        func include(_ source: IntRect, padding: Int) -> Bool {
+            let area = source.insetBy(dx: -padding, dy: -padding).intersection(document.bounds)
+            // Switch to a streaming scan before large or deeply nested halos grow the index unbounded.
+            guard area.area <= 4096 * Tile.size * Tile.size, tiles.count <= 8192 else { return false }
+            tiles.formUnion(TiledSurface.tileCoords(covering: area))
+            return true
+        }
         var pending = [(document.layers, 0)]
         while let (layers, inherited) = pending.popLast() {
             for (index, layer) in layers.enumerated() where layer.isVisible && layer.opacity > 0 {
@@ -61,14 +68,15 @@ extension Compositor {
                 var padding = inherited
                 if let style = layer.style, style.drawsEffects {
                     padding += LayerStyleParameters(style, light: document.globalLight, factor: 1).padding
+                    // A cached PSD gradient can fade out before the outline that shapes its effects.
+                    if let shape = layer.activeEffectShapeMask {
+                        guard shape.effectiveOutside == 0, include(shape.effectiveBounds, padding: padding) else { return nil }
+                    }
                 }
                 if let raster = layer.raster {
                     for coord in raster.surface.tiles.keys {
                         let source = TiledSurface.tileRect(coord).offset(by: raster.offset)
-                        let area = source.insetBy(dx: -padding, dy: -padding).intersection(document.bounds)
-                        // Switch to a streaming scan before large or deeply nested halos grow the index unbounded.
-                        if area.area > 4096 * Tile.size * Tile.size || tiles.count > 8192 { return nil }
-                        tiles.formUnion(TiledSurface.tileCoords(covering: area))
+                        guard include(source, padding: padding) else { return nil }
                     }
                 } else if let children = layer.children {
                     if let board = layer.artboard, board.background.color.a > 0 { return nil }
