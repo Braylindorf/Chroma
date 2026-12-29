@@ -2,20 +2,28 @@ import ChromaCore
 import Foundation
 
 extension DocumentIO {
+    fileprivate static let pixelGroupLimit = 125
+    fileprivate static let groupDepthRecovery = "This layer tree is too deep for a Chroma document. "
+        + "Reduce it to \(pixelGroupLimit) nested groups or save a PSB copy."
+
+    /// Only promise a native alternative in the PSD warning when a populated pixel layer fits.
     package static func fitsNativeGroupDepth(_ document: Document) -> Bool {
-        nativeGroupDepthReason(document) == nil
+        nativeGroupDepthReason(document, reservingPixels: true) == nil
     }
 
-    /// Each group consumes four of the encoder's 512 containers. Reserve twelve for the
-    /// manifest and layer payload. Cubic shape anchors need one more level of headroom.
-    package static func nativeGroupDepthReason(_ document: Document) -> String? {
-        let limit = 125
-        for (layer, depth) in document.layerTree where depth >= limit {
-            if layer.children != nil {
-                return "A Chroma document can hold up to \(limit) nested groups. Reduce the nesting or save a PSB copy."
+    /// Each group consumes four of the encoder's 512 containers. At depth 126 a tile
+    /// coordinate no longer fits, but compact leaves and a final empty group still do.
+    package static func nativeGroupDepthReason(_ document: Document, reservingPixels: Bool = false) -> String? {
+        for (layer, depth) in document.layerTree where depth >= pixelGroupLimit {
+            if depth >= pixelGroupLimit + 2 || (reservingPixels && layer.isGroup) {
+                return groupDepthRecovery
             }
             if case .shape(let shape, _) = layer.content, shape.kind.isCubicPath {
-                return "To save “\(layer.name)” as an editable shape in a Chroma document, move it out of at least one group."
+                return "To save “\(layer.name)” as an editable shape in a Chroma document, reduce its nesting to \(pixelGroupLimit - 1) groups."
+            }
+            if depth > pixelGroupLimit,
+               layer.raster?.surface.tiles.isEmpty == false || layer.inkRaster?.tiles.isEmpty == false {
+                return groupDepthRecovery
             }
         }
         return nil
@@ -262,6 +270,10 @@ enum NativeDocument {
         do {
             return PreparedDocument(chunks: chunks, json: try encoder.encode(manifest), version: version, preview: preview)
         } catch EncodingError.invalidValue(_, let context) {
+            // Other nested payloads, such as layer effects, can also exhaust the last few containers.
+            if deep, document.layerTree.contains(where: { $0.depth >= DocumentIO.pixelGroupLimit }) {
+                throw IOError.writeFailed(DocumentIO.groupDepthRecovery)
+            }
             // Describing the original error recursively prints the entire associated layer tree.
             throw IOError.writeFailed("Could not encode the Chroma manifest (\(context.debugDescription))")
         }

@@ -158,8 +158,10 @@ The native writer validates path identity, geometry and tile positions before fi
 and encoding passes and for native decoding, where the depth is unknown. Deep CPU previews sample their
 rows on that same stack. Each group adds four JSON containers. Save As, the PSD warning and the
 native writer use `DocumentIO.nativeGroupDepthReason` to leave room for the layer payload within
-the codec's 512 containers. Native saves allow 125 nested groups, or 124 around a cubic shape
-because its anchors require extra nesting. Save As explains the limit and disables Chroma Document
+the codec's 512 containers. A populated raster fits inside 125 nested groups and a cubic shape
+inside 124 because its anchors require extra nesting. The PSD warning reserves space for pixels.
+Native saves still accept compact leaves such as solid colors inside 126 groups and a final empty
+group at 127. Save As explains the limit and disables Chroma Document
 for deeper trees. If that was the initial choice, the panel selects PSB and the usual loss warnings apply.
 
 The editor and native writer use `GrayBuffer.maximumMaskBytes` to limit each dense selection and

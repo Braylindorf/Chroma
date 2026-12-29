@@ -10,7 +10,7 @@ import Testing
     @Test(arguments: [125, 126], [SaveFormat.chroma, .psd, .psb])
     func saveAsOffersOnlyWritableGroupDepths(depth: Int, initial: SaveFormat) throws {
         _ = NSApplication.shared
-        var layer = Layer.pixels("Paint")
+        var layer = Layer.pixels("Paint", buffer: PixelBuffer(width: 2, height: 2, fill: .white))
         for _ in 0..<depth { layer = .group("Group", children: [layer]) }
         let document = Document(size: .init(width: 2, height: 2), layers: [layer])
         let panel = NSSavePanel()

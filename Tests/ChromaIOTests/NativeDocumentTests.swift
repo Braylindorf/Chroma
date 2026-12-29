@@ -70,6 +70,24 @@ func expectPixel(_ actual: SIMD4<Float>, _ expected: SIMD4<Float>, tolerance: Fl
         }
     }
 
+    @Test func deepNativeTreesWithCompactLeavesRemainWritable() throws {
+        try withIOTestDirectory { directory in
+            let url = directory.appending(path: "Groups.chroma")
+            let leaves: [Layer] = [.group("Empty group"), .pixels("Blank"),
+                                   Layer(name: "Fill", content: .solidColor(.white)),
+                                   Layer(name: "Invert", content: .adjustment(.invert))]
+            var layers = leaves
+            for _ in 0..<126 { layers = [.group("Group", children: layers)] }
+            let document = Document(size: .init(width: 4, height: 4), layers: layers)
+            #expect(DocumentIO.nativeGroupDepthReason(document) == nil)
+            try DocumentIO.writeNative(document, to: url)
+            let opened = try DocumentIO.read(from: url)
+            #expect(opened.allLayers.suffix(leaves.count).map(\.id) == leaves.map(\.id))
+            #expect(DocumentIO.nativeGroupDepthReason(opened) == nil)
+            try DocumentIO.writeNative(opened, to: url)
+        }
+    }
+
     @Test func nativeSaveChecksTheDepthOfReopenedPSDGroups() throws {
         try withIOTestDirectory { directory in
             let psd = directory.appending(path: "Groups.psd")
