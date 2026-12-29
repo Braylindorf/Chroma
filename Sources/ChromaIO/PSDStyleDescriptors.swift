@@ -87,7 +87,7 @@ extension PSDDescriptor {
     }
 
     /// Newly decoded shapes can have a more faithful raster than our fill sampler.
-    func canRenderShapeFill(bounds: IntRect, outline: IntRect) -> Bool {
+    func canRenderShapeFill(bounds: IntRect, outline: IntRect, patternReference: SIMD2<Double>?) -> Bool {
         if let gradient = object("Grad") {
             // Promoting a cached shape also replaces its geometry and dither.
             // Keep diagonal linear gradients and unverified offsets cached.
@@ -111,10 +111,14 @@ extension PSDDescriptor {
                 && gradient.entries.allSatisfy { ["Nm  ", "GrdF", "Intr", "Clrs", "Trns"].contains($0.0) }
                 && gradient.objects("Clrs").allSatisfy { ($0.enumeration("Type") ?? "UsrS") == "UsrS" }
         }
-        // The sampler anchors the tile to the document. Linked placements
-        // are relative to the layer and fractional phases round differently.
-        guard entries.allSatisfy({ ["Ptrn", "Algn", "Scl ", "Angl", "phase", "chromaPatternGeometry", "chromaEarlierDrawing"].contains($0.0) }),
-              boolean("Algn") == false || (bounds.origin == .zero && outline.origin == .zero) else { return false }
+        // Keep a cached shape when its linked origin is unknown or its phase can round differently.
+        let fields = ["Ptrn", "Algn", "Scl ", "Angl", "phase", "chromaPatternGeometry", "chromaEarlierDrawing"]
+        guard entries.allSatisfy({ fields.contains($0.0) }) else { return false }
+        if boolean("Algn") != false {
+            if let point = patternReference {
+                guard point.x == point.x.rounded(), point.y == point.y.rounded() else { return false }
+            } else if bounds.origin != .zero || outline.origin != .zero { return false }
+        }
         guard let phase = object("phase") else { return true }
         return ["Hrzn", "Vrtc"].allSatisfy {
             let value = phase.scalar($0) ?? 0

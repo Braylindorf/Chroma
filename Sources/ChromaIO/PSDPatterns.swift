@@ -222,6 +222,7 @@ enum PSDPatterns {
                 try Self.append(tile, id: id, gray: layout.mode == .grayscale, to: &entries)
             }
             let pattern = PSDDescriptor(type: "Ptrn", entries: [("Nm  ", .text(tile.name)), ("Idnt", .text(id))])
+            // PSDWriter omits fxrp, so even a linked phase uses the document origin.
             let phase = PSDDescriptor(type: "Pnt ", entries: [
                 ("Hrzn", .double(fill.offset.x)), ("Vrtc", .double(fill.offset.y))
             ])

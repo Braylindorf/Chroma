@@ -528,6 +528,69 @@ extension PSDLayerRecordTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func linkedPatternsUseTheLayerReferencePoint(large: Bool) throws {
+        var patterns = PSDPatterns.Writer()
+        let layout = try PSDColorLayout(document: Document(size: size, layers: []), options: .init())
+        let tile = Pattern(name: "Stripe", width: 3, height: 1, rgba8: Data([
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255
+        ]))
+        let outline = try rectangle()
+        let path = ("vmsk", outline + Data(count: 2))
+        var point = Data()
+        point.appendBE(7.0.bitPattern)
+        point.appendBE(11.0.bitPattern)
+        let reference = ("fxrp", point)
+        let phase = SIMD2<Double>(-2, 1)
+        for linked in [false, true] {
+            let authored = PatternFill(pattern: tile, offset: phase, linkWithLayer: linked)
+            let fields = try #require(try patterns.overlay(PatternOverlayEffect(fill: authored), layout: layout))
+            // A missing Algn means linked. Overlays can also set it explicitly.
+            let descriptor = PSDDescriptor(type: "null", entries: fields.filter { !linked || $0.0 != "Algn" })
+            let fill = ("PtFl", descriptor.versionedBytes())
+            let expected = linked ? SIMD2(5.0, 12.0) : phase
+            let overlay = PSDDescriptor(type: "patternFill", entries: fields)
+            let styles = PSDDescriptor(type: "null", entries: [("patternFill", .object(overlay))])
+            let effect = ("lfx2", Data(count: 4) + styles.versionedBytes())
+            for blocks in [[fill, path, effect, reference], [reference, effect, fill, ("vmsk", outline)]] {
+                let input = try open(large: large, bottom: 16, channels: [(0, plane(0))], blocks: blocks, patterns: patterns.block())
+                func check(_ document: Document) throws {
+                    let layer = try #require(document.layers.first)
+                    #expect(layer.style?.patternOverlay?.offset == expected)
+                    #expect(layer.style?.patternOverlay?.linkWithLayer == linked)
+                    guard case .patternFill(let value) = layer.content else {
+                        Issue.record("Expected an editable fill")
+                        return
+                    }
+                    #expect(value.offset == expected)
+                    #expect(value.linkWithLayer == linked)
+                    #expect(layer.vectorMask != nil)
+                    let pixel = CPUComposite(document).pixel(at: IntPoint(x: 5, y: 6))
+                    #expect(pixel == (linked ? SIMD4<Float>(1, 0, 0, 1) : SIMD4<Float>(0, 1, 0, 1)))
+                }
+                try check(input.document)
+                try withIOTestDirectory { directory in
+                    let url = directory.appendingPathComponent(large ? "copy.psb" : "copy.psd")
+                    try DocumentIO.writePSD(input.document, flattened: PixelBuffer(width: 16, height: 16), to: url)
+                    let copy = try Data(contentsOf: url)
+                    #expect(copy.range(of: Data("8BIMfxrp".utf8)) == nil)
+                    try check(PSDReader.read(copy))
+                }
+            }
+            if linked {
+                for x in [0.5, Double.nan, Double.greatestFiniteMagnitude] {
+                    var damaged = Data()
+                    damaged.appendBE(x.bitPattern)
+                    damaged.appendBE(0.0.bitPattern)
+                    let input = try open(large: large, bottom: 16, channels: [(0, plane(255))],
+                                         blocks: [fill, path, ("fxrp", damaged)], patterns: patterns.block())
+                    #expect(input.document.layers.first?.kind == .pixels)
+                    #expect(!input.canSaveInPlace)
+                }
+            }
+        }
+    }
+
     @Test func unsupportedShapePlacementAndInterpolationKeepPixels() throws {
         var patterns = PSDPatterns.Writer()
         let layout = try PSDColorLayout(document: Document(size: size, layers: []), options: .init())

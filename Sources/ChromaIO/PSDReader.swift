@@ -355,6 +355,7 @@ enum PSDReader {
             /// Repeated records with another value require Save As. The last one counts.
             var blendingOptions: [String: UInt8] = [:]
             var vectorMaskBlock: ByteReader?
+            var patternReference: SIMD2<Double>?
             var alignShape = false
             // Chroma's vector masks use explicit starting planes. The resource
             // prefix and first terminated name are stable across writer versions.
@@ -447,8 +448,15 @@ enum PSDReader {
                     else { skippedFeature = true }
                 case "lyid":
                     if block.remaining >= 4 { number = UInt32(try block.u32()) }
-                case "lyvr", "lnsr", "fxrp":
-                    break // Photoshop's layer version, name source and transform pivot.
+                case "fxrp":
+                    guard block.remaining == 16 else { skippedFeature = true; continue }
+                    let x = Double(bitPattern: try block.number(UInt64.self))
+                    let y = Double(bitPattern: try block.number(UInt64.self))
+                    guard x.isFinite, y.isFinite else { skippedFeature = true; continue }
+                    if let patternReference, patternReference != SIMD2(x, y) { skippedFeature = true }
+                    patternReference = SIMD2(x, y)
+                case "lyvr", "lnsr":
+                    break // Photoshop's layer version and name source.
                 case "knko":
                     let value = try block.bytes(block.remaining), first = value.first ?? 0
                     if nativeInks, first != 0 { throw IOError.unsupportedFormat("CMYK layer appearance “\(key)”") }
@@ -500,6 +508,18 @@ enum PSDReader {
                       channels.allSatisfy({ $0.length == 2 }) else { throw IOError.corrupt("invalid PSD layer bounds") }
                 skippedFeature = true
             }
+            // The reference point can follow either descriptor. Linked patterns store a phase
+            // relative to it, independent of the layer's cache bounds, scale and angle.
+            func placedPattern(_ fill: PatternFill) -> PatternFill? {
+                guard fill.linkWithLayer, let patternReference else { return fill }
+                var result = fill
+                result.offset += patternReference
+                return result.isValid ? result : nil
+            }
+            if case .patternFill(let fill) = content {
+                content = placedPattern(fill).map(LayerContent.patternFill)
+                if content == nil { skippedFeature = true }
+            }
             let hasCache = !bounds.isEmpty && channels.contains {
                 (-1..<header.mode.channels).contains($0.id) && $0.length > 2
             }
@@ -522,7 +542,8 @@ enum PSDReader {
                 // gradients. Only promote a previously cached shape when supported.
                 var needsFillCache = (hasFillDescriptor && content == nil) || (preferCache && fillEnabled)
                 if recovered, fillEnabled, let fillDescriptor, let vectorMask,
-                   partialGradient || !fillDescriptor.canRenderShapeFill(bounds: bounds, outline: vectorMask.bounds) {
+                   partialGradient || !fillDescriptor.canRenderShapeFill(bounds: bounds, outline: vectorMask.bounds,
+                                                                          patternReference: patternReference) {
                     skippedFeature = true
                     needsFillCache = true
                 }
@@ -565,6 +586,10 @@ enum PSDReader {
                         style = try PSDEffects.read(&block, patterns: patterns, gray: gray, resolution: settings.resolution,
                                                    nativeWriter: nativeName, keepsEarlierLook: keepsEarlierLook) {
                             skippedFeature = true
+                        }
+                        if let overlay = style?.patternOverlay {
+                            if let fill = placedPattern(overlay.fill) { style?.patternOverlay?.fill = fill }
+                            else { style?.patternOverlay = nil; skippedFeature = true }
                         }
                     }
                 } catch {
