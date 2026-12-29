@@ -8,6 +8,40 @@ import Testing
 @Suite struct FileSavingTests {
     private static let tag = "com.apple.metadata:_kMDItemUserTags"
 
+    @Test func interruptedPSDLeavesNoChannelFiles() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        let scratch = folder.appending(path: "scratch")
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appending(path: "Art.psd")
+        let image = PixelBuffer(width: 8, height: 8, fill: .white)
+        let document = Document(size: image.size)
+        try DocumentIO.writePSD(document, flattened: image, to: url)
+        let original = try Data(contentsOf: url)
+
+        // Keep a second writer alive while the child exits without running any destructors.
+        let layout = try PSDColorLayout(document: document, options: .init())
+        let active = try PSDMergedChannels(BufferCompositeSource(image), layout: layout, large: false, matte: true, scratch: scratch)
+        let before = try FileManager.default.contentsOfDirectory(atPath: scratch.path)
+        await #expect(processExitsWith: .exitCode(37)) { [folder = folder as URL] in
+            let scratch = folder.appending(path: "scratch")
+            let image = PixelBuffer(width: 16, height: 16, fill: .black)
+            let layout = try PSDColorLayout(document: Document(size: image.size), options: .init())
+            let merged = try PSDMergedChannels(BufferCompositeSource(image), layout: layout, large: false, matte: true, scratch: scratch)
+            try FileIO.atomically(to: folder.appending(path: "Art.psd")) { file in
+                try merged.write(to: file)
+                withExtendedLifetime(merged) { _exit(37) }
+            }
+        }
+        #expect(try Data(contentsOf: url) == original)
+        #expect(before.isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: scratch.path).isEmpty)
+        let output = folder.appending(path: "other")
+        try FileIO.atomically(to: output) { try active.write(to: $0) }
+        let channels = try Data(contentsOf: output)
+        #expect(!channels.isEmpty && original.suffix(channels.count) == channels)
+    }
+
     private func attribute(_ name: String, of url: URL) -> Data? {
         let count = getxattr(url.path, name, nil, 0, 0, 0)
         guard count >= 0 else { return nil }
