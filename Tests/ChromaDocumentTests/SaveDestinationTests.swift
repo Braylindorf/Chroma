@@ -92,9 +92,12 @@ import Testing
             try write(layers: 2, to: file)
             let session = try AppModel().open(file), window = DocumentWindow(session)
             defer { window.close() }
+            try #require(session.canSaveInPlace && !session.isDirty)
+            await knowsContents(session)
             try files.removeItem(at: file)
             window.window.performClose(nil)
-            try #require(await eventually { window.asksToSave })
+            try #require(await eventually { window.question != nil || window.closes > 0 })
+            try #require(window.asksToSave && window.closes == 0 && session.fileIsMissing)
             window.answer(.alertFirstButtonReturn)
             try #require(await eventually { window.question?.contains("is no longer in") == true })
             #expect(!files.fileExists(atPath: file.path))
