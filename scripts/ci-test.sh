@@ -21,17 +21,17 @@ ORDER=(
   app
   interface-A-D
   geometry-rest
+  unit-render
+  document
   interface-rest
   painting-A-G
   geometry-A-P
   painting-rest
   interface-O-R
   interface-E-N
-  document
   unit-tools
   unit-io
   integration
-  unit-render
   unit-core
 )
 typeset -A TARGET=(
@@ -179,6 +179,12 @@ start() {
       else
         cmd+=(--filter "^${target}\.${filter}")
       fi
+      # Document tests can each block a Swift worker on a simulated disk wait. The paint and
+      # field-editing tests need their main actor to deliver frames and preview updates.
+      # Keep concurrency inside each test and across processes, but isolate these cases.
+      case "$name" in
+        document|unit-render|interface-E-N) cmd+=(--no-parallel) ;;
+      esac
       ;;
   esac
   : > "$log" || exit 1

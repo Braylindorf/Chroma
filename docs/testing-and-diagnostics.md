@@ -93,6 +93,9 @@ to three shards run in parallel. To reproduce CI locally, run the following in a
   letter of the suite: `interface-A-D`, `interface-E-N`, `interface-O-R`, `interface-rest`, `geometry-A-P`,
   `geometry-rest`, `painting-A-G` and `painting-rest`. A new test target needs a part; `scripts/check-ci-test.sh` fails
   without one. Parts launch directly through `swiftpm-testing-helper` when available to skip SwiftPM startup.
+  Within `document`, `unit-render` and `interface-E-N`, tests run one at a time. This keeps simulated
+  disk stalls from occupying all Swift workers and lets the main actor deliver canvas frames and
+  field previews. The parts can still overlap, and each test exercises its own concurrent operations.
   Each part must report a successful, nonempty run for its target.
   `app` runs `scripts/bundle.sh`. The GitHub job summary lists elapsed seconds for each part. The test processes
   bypass the SwiftPM lock to read the built debug tests while the app builds in release. Keep other builds out

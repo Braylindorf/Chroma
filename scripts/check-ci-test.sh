@@ -55,6 +55,11 @@ check 2 duplicate interface-A-D interface-A-D
 CHROMA_TEST_JOBS=0 check 2 invalid unit-core
 check 0 success
 [[ $(sort -u calls | wc -l) -eq $(sed -n '/^ORDER=(/,/^)/p' scripts/ci-test.sh | grep -c '^  ') ]]
+# Keep timing-sensitive suites from competing for the same process's workers and main actor.
+for filter in 'ChromaDocumentTests\.' 'ChromaRenderTests\.' 'ChromaInterfaceTests\.[E-N]'; do
+  grep -F "$filter" calls | grep -q -- '--no-parallel'
+done
+[[ $(grep -c -- '--no-parallel' calls) -eq 3 ]]
 check 0 free interface-A-D
 check 1 early unit-core
 grep -q '0 of 1 test targets finished' log
