@@ -758,6 +758,24 @@ private struct StoredLayer: Codable {
     /// The limits that `MaskAdjustments` sets for density. One damaged number doesn't keep the layers from opening.
     private static func limited(_ opacity: Float) -> Float { opacity.isNaN ? 1 : clamp(opacity, 0, 1) }
 
+    private static func limited(_ style: LayerStyle) -> LayerStyle {
+        var style = style
+        func limit<Effect>(_ effect: inout Effect?, _ opacity: WritableKeyPath<Effect, Float>) {
+            if let value = effect?[keyPath: opacity] { effect?[keyPath: opacity] = limited(value) }
+        }
+        limit(&style.dropShadow, \.opacity)
+        limit(&style.innerShadow, \.opacity)
+        limit(&style.outerGlow, \.opacity)
+        limit(&style.innerGlow, \.opacity)
+        limit(&style.bevelEmboss, \.highlightOpacity)
+        limit(&style.bevelEmboss, \.shadowOpacity)
+        limit(&style.satin, \.opacity)
+        limit(&style.colorOverlay, \.opacity)
+        limit(&style.gradientOverlay, \.opacity)
+        limit(&style.stroke, \.opacity)
+        return style
+    }
+
     func layer(read: NativeChunks.Reader, features: Set<String>) throws -> Layer {
         var layer = Layer(id: id, name: name, content: try content.content(read: read, features: features))
         layer.isVisible = isVisible
@@ -815,9 +833,9 @@ private struct StoredLayer: Codable {
         layer.vectorMaskHidesEffects = vectorMaskHidesEffects ?? false
         layer.isClippingMask = isClippingMask
         guard style?.patternOverlay == nil else { throw IOError.corrupt("Pattern Overlay must reference shared pixels") }
-        layer.style = style
+        layer.style = style.map(Self.limited)
         if let patternOverlay {
-            guard var style, features.contains(NativeDocument.patternOverlaysFeature) else {
+            guard var style = layer.style, features.contains(NativeDocument.patternOverlaysFeature) else {
                 throw IOError.corrupt("Pattern Overlay requires a layer style and the pattern-overlays feature")
             }
             style.patternOverlay = try patternOverlay.effect(read: read)
