@@ -433,6 +433,42 @@ extension PSDLayerRecordTests {
         }
     }
 
+    @Test(arguments: ["psd", "psb"])
+    func smoothFillKeepsItsOutlineThroughSave(_ ext: String) throws {
+        var gradient = Gradient.blackWhite
+        gradient.stops.insert(.init(location: 0.5, color: .white), at: 1)
+        let descriptor = PSDDescriptor(type: "null", entries: [
+            ("Grad", gradient.descriptorValue),
+            ("gradientsInterpolationMethod", .enumeration("gradientInterpolationMethodType", "Smoo"))
+        ])
+        // Open an editable fill without a cache, then give it a nonrectangular mask.
+        var document = try open(blocks: [("GdFl", descriptor.versionedBytes())]).document
+        let points = [CGPoint(x: 2, y: 2), CGPoint(x: 14, y: 2), CGPoint(x: 2, y: 14)]
+        let triangle = Subpath(anchors: points.map { PathAnchor($0) }, isClosed: true)
+        document.layers[0].vectorMask = VectorMask(path: VectorPath(name: "Clip", subpaths: [triangle]))
+        let before = CPUComposite(document)
+        var flat = PixelBuffer(size: size)
+        for y in 0..<size.height {
+            for x in 0..<size.width { flat.setPixel(x, y, before.pixel(at: IntPoint(x: x, y: y))) }
+        }
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("smooth.\(ext)")
+            try DocumentIO.writePSD(document, flattened: flat, to: url)
+            let input = try DocumentIO.readForEditing(from: url, labProfile: { _ in .sRGB }, labConversion: .init())
+            #expect(input.canSaveInPlace)
+            guard case .gradientFill(let fill)? = input.document.layers.first?.content else {
+                Issue.record("Expected an editable Smooth gradient fill")
+                return
+            }
+            #expect(fill.gradient.interpolation == .smooth)
+            #expect(fill.gradient.stops == gradient.stops)
+            #expect(input.document.layers.first?.vectorMask != nil)
+            let after = CPUComposite(input.document)
+            #expect(after.pixel(at: IntPoint(x: 4, y: 4)).w == 1)
+            #expect(after.pixel(at: IntPoint(x: 12, y: 12)).w == 0)
+        }
+    }
+
     @Test func gradientInterpolationPreservesEditedEffectsAndMidpoints() throws {
         let stops = Gradient(stops: [
             .init(location: 0, color: .black, midpoint: 0.25), .init(location: 0.5, color: .white, midpoint: 0.75),

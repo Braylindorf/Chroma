@@ -546,7 +546,8 @@ enum PSDReader {
             }
             let preferCache: Bool
             if case .gradientFill(let fill) = content {
-                preferCache = fill.gradient.needsSmoothCache || (partialGradient && vectorMaskBlock == nil)
+                // Chroma caches the paint before clipping. Its vector mask still has to apply on reopen.
+                preferCache = (!nativeName && fill.gradient.needsSmoothCache) || (partialGradient && vectorMaskBlock == nil)
             } else { preferCache = partialSolid && vectorMaskBlock != nil }
             if !fillEnabled {
                 content = .pixels(RasterContent(surface: TiledSurface(format: header.format)))
