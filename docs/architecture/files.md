@@ -347,6 +347,12 @@ PSD has no place for the earlier formula, so `psdSaveLosses` lists it.
 Save therefore asks before it writes over a [PSD or PSB without Version Info](#psd-and-psb-fidelity) that has such a layer.
 Reset replaces the settings with defaults that use the current formula. Undo brings the earlier one back with the settings.
 
+Hue/Saturation stores the active sliders in the original fields. Optional `inactiveValues` holds the other
+set in hue, saturation, lightness order. Switching Colorize exchanges the sets, leaving all six ranges intact.
+When the other set is absent, the first switch starts from the current sliders. The optional field
+`psdRangeData` keeps a 36-byte extension that can follow the six ranges in `hue2`. Other unrecognized
+non-padding bytes there require Save As.
+
 ### Layer effects and fills
 
 The optional `usesCoverageDrawing` field selects fractional Stroke and Spread boundaries and triangular
@@ -388,7 +394,7 @@ and PSD mappings each have consumers outside the code being edited.
 | [`ColorMode`](../../Sources/ChromaCore/Model/ColorMode.swift) and `BitDepth` | The names are bitmap, grayscale, rgb, cmyk and lab. The depth codes are 1, 8, 16 and 32. |
 | [`PixelFormat`](../../Sources/ChromaCore/Pixels/TileStorage.swift), [`CMYKFormat`](../../Sources/ChromaCore/CMYK/CMYKTile.swift) | Preserve rgba8, rgba16f, rgba16u, rgba32f, cmyk8 and cmyk16. The binary directory tags and codec numbers above have separate mappings. |
 | [`ColorProfile`](../../Sources/ChromaCore/Foundation/Color.swift) and [`CMYKProfile.Origin`](../../Sources/ChromaCore/CMYK/CMYKProfile.swift) | Preserve the legacy strings sRGB, displayP3 and adobeRGB and the origins embedded, assigned and assumed. |
-| [`LayerLocks`](../../Sources/ChromaCore/Model/Layer.swift) | Transparency, pixels and position use bits 0, 1 and 2. [`PSDWriter.record`](../../Sources/ChromaIO/PSDWriter.swift) emits the raw lock flags. |
+| [`LayerLocks`](../../Sources/ChromaCore/Model/Layer.swift) | Transparency, pixels and position use bits 0, 1 and 2. [`PSDWriter.record`](../../Sources/ChromaIO/PSDWriter.swift) emits these bits or the original Lock All word described below. |
 | [`LengthUnit`](../../Sources/ChromaUI/Components/Units.swift) and `ResolutionUnit` | Unit identifiers include pixels, percent, inches, centimeters, millimeters, points and picas. Resolution identifiers are pixelsPerInch and pixelsPerCentimeter. Display labels can be localized independently. |
 
 ## PSD and PSB fidelity
@@ -479,11 +485,13 @@ coverage and placement and require Save As.
 
 Pattern Fill and Pattern Overlay use the layer's reference point (`fxrp`, x then y in document pixels)
 plus the descriptor's `phase` when linked. An omitted `Algn` means linked. Unlinked patterns use only
-the phase. Chroma stores the resulting document position and writes it as the phase without a reference
-point, so reopening a copy applies the translation once.
+the phase. Chroma keeps the pivot separately in the optional native field `psdReferencePoint`. Export
+subtracts it from the document position of each linked pattern so opening a copy applies it only once.
+The pivot follows the layer's geometry, including moves with an unlinked mask. Warp moves only pivots
+within the reachable part of its surface.
 
 Photoshop also writes records on ordinary layers that hold nothing to lose, so these allow an in-place save: the layer
-number, version, name source, transform pivot and change time. A color label and Transparency
+number, version, name source and change time. A color label and Transparency
 Shapes Layer allow one at their default values.
 [`PSDResourceLoss`](../../Sources/ChromaIO/PSDResourceLoss.swift) classifies skipped image resources and global blocks.
 Layer links, layer comps, notes, animation and clipping path assignments require Save As. Empty lists, inactive
@@ -508,6 +516,12 @@ A layer's [blending groups](rendering.md#blending-groups) are kept in `clbl` and
 The writer stores only a value that isn't the default. Any value but 0 or 1, padding that isn't zero, or a repeated record
 with another value requires Save As, as for `knko`. The last record counts. In CMYK files, `clbl` at 0 requires Save As.
 A `tsly` record or `infx` at 1 keeps the CMYK file from opening.
+
+The high bit in `lspf` means Lock All. It sets all three local locks. The optional native field `psdLockAll`
+holds the original word until someone removes a lock. The record's separate transparency flag also enables
+that lock, and export sets the flag whenever transparency is locked. Artboard protection and unknown
+protection bits require Save As.
+
 The writer adds Version Info, image resource 1057, after the resolution and light resources that every Chroma PSD and PSB
 starts with. A layer record is taken for Chroma's own when the file starts with those and the record has no blending ranges and a
 terminated Unicode name as its first block. If such a file has no Version Info, it was drawn with Fill as opacity and the earlier
@@ -515,6 +529,12 @@ terminated Unicode name as its first block. If such a file has no Version Info, 
 settings. That moves Fill into Opacity and sets `usesEarlierFormula`, as in a `.chroma` file without the declarations. CMYK
 documents keep their Fill. The layers of any other file are read as they are. [`ReleasedPSDTests`](../../Tests/ChromaIOTests/ReleasedPSDTests.swift)
 checks all three kinds of file.
+
+A pixel mask with bit 0 clear is linked. Its rectangle is in document coordinates regardless of linkage.
+Chroma writes file version 2 in Version Info. A recognized Chroma layer with no Version Info or the original
+Chroma version 1 record uses the opposite link bit. Only the older reverse group order also puts linked mask
+rectangles in layer coordinates.
+
 Absent ICC bytes use the [reader defaults](#flat-formats-and-memory-use). 32-bit Grayscale uses
 an RGB carrier with three copies of the Gray ICC tone curve. `PSDFloatGray` writes that curve
 back to a one-channel profile and preserves the untagged flag. A source profile that cannot
@@ -524,7 +544,9 @@ except for an assumed ICC on the exact 16-bit path or one that is both assumed a
 It writes 1041 whenever the flag is set, so both resources can coexist.
 
 The reader skips short optional resolution, lighting, effect visibility and untagged resources. Layer and global
-tagged blocks can omit their final padding. Each declared payload must still fit inside its enclosing section.
+tagged blocks can omit their final padding. Up to three zero bytes after the layer info count as alignment
+when no global mask length follows. A nonzero short remainder requires Save As. Each declared payload must
+still fit inside its enclosing section.
 
 [`PSDReader.Header`](../../Sources/ChromaIO/PSDReader.swift) reads both container versions. [`PSDWriter.write`](../../Sources/ChromaIO/PSDWriter.swift) selects PSB
 only for a .psb destination. It checks a matching composite, dimensions up
@@ -613,7 +635,7 @@ When the writer starts or stops keeping a kind of layer, update `psdSaveLosses` 
 | --- | --- |
 | Pixel layers, groups and masks | [`PSDWriter.record`](../../Sources/ChromaIO/PSDWriter.swift) writes positioned channels, names, group dividers, blend keys, visibility, clipping, opacity, fill opacity, supported locks, mask rectangle, default coverage and flags. PSD opacity is quantized to a byte. [`PSDReader.readLayers`](../../Sources/ChromaIO/PSDReader.swift) reconstructs the hierarchy. |
 | Artboards | [`PSDArtboardDescriptor`](../../Sources/ChromaIO/PSDArtboardDescriptor.swift) writes an `artb` descriptor on each valid root board's opening group record. The reader also accepts `artd` and `abdd` there and restores the group as an isolated board with its blend mode. A board is never pass-through. Rectangle edges round to the nearest document pixel and may fall outside the canvas. White, black, transparent and opaque custom RGB backgrounds survive. Custom components are limited to the descriptor's RGB range. Invalid or nested artboards retain their group and children. The merged image includes the board backgrounds. |
-| Adjustments and solid fills | [`PSDAdjustments.write`](../../Sources/ChromaIO/PSDAdjustments.swift) emits supported descriptors, including Levels, Curves, Exposure, Hue/Saturation, Invert and Posterize. Hue/Saturation's `hue2` block retains the shifts and boundary angles for all six ranges as signed 16-bit integers. A solid fill gets a SoCo descriptor, which has no transparency. The writer multiplies it into Opacity, which weights the overlays, clipped layers and knockout like the color does. The other effects follow how opaque the shape is, so `psdSaveLosses` lists them unless their opacity is 0%. [`PSDWriter.appendRecords`](../../Sources/ChromaIO/PSDWriter.swift) omits adjustments for which the encoder returns no blocks, including Desaturate. Their appearance remains in the supplied merged composite. Reopening the layer tree cannot reproduce a missing adjustment. |
+| Adjustments and solid fills | [`PSDAdjustments.write`](../../Sources/ChromaIO/PSDAdjustments.swift) emits supported descriptors, including Levels, Curves, Exposure, Hue/Saturation, Invert and Posterize. Hue/Saturation's `hue2` block retains both Master and Colorize settings, plus the shifts and boundary angles for all six ranges as signed 16-bit integers. A solid fill gets a SoCo descriptor, which has no transparency. The writer multiplies it into Opacity, which weights the overlays, clipped layers and knockout like the color does. The other effects follow how opaque the shape is, so `psdSaveLosses` lists them unless their opacity is 0%. [`PSDWriter.appendRecords`](../../Sources/ChromaIO/PSDWriter.swift) omits adjustments for which the encoder returns no blocks, including Desaturate. Their appearance remains in the supplied merged composite. Reopening the layer tree cannot reproduce a missing adjustment. |
 | Gradient Fill | `GdFl` stores the editable ramp, style, angle, scale, alignment, offset, reverse and dither. `PSDEffects` shares the descriptor fields with Gradient Overlay. `PSDWriter` streams cached pixel channels. An empty (0, 0, −1, 0) Gradient Fill cache with only compression words opens with Save As. Unsupported descriptors, including noise gradients, use cached channels when present. A supported nonzero-winding vector mask stays editable. Inverted or Boolean vector masks on import can use cached coverage. Projective Chroma vector masks export as pixel coverage. |
 | Pattern Fill | `PtFl` references a pattern in a global `Patt`, `Pat2` or `Pat3` block. `PSDPatterns` resolves the pattern before reading the layer. Eight-bit indexed pattern resources expand their RGB triples and transparent index before sampling, for overlays too. The writer stores the colors but drops the palette, so these files need Save As. The writer uses this descriptor for editable 8-bit RGB or Grayscale fills. Writers also stream cached pixel channels. Missing or unreadable patterns use those channels. The descriptor holds the angle and scale. The writer decodes them again, and if they would draw other pixels than the fill, it adds the exact placement in the descriptor extension that Pattern Overlay uses. A turned fill on the pixel grid always has it, since its canvas turns are kept apart from its angle. Deeper pattern planes and geometry that needs a finite domain, reflection or nonuniform scale export through cached pixels. |
 | Pattern Overlay | The `patternFill` effect in `lfx2` or `lmfx` references a global pattern through `Ptrn`. PSD stores it with single effects and PSB uses the multi-effect container. Group styles use `lfxs`. Pattern planes can carry byte, word or Float32 samples. An unreadable pattern skips its overlay and leaves the other effects intact. Chroma records the exact placement in a descriptor extension after canvas edits, and whenever the decoded standard angle and scale would draw other pixels. |

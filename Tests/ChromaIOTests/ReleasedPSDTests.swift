@@ -354,6 +354,36 @@ import Testing
         }
     }
 
+    @Test(arguments: ["psd", "psb"])
+    func releasedMaskLinkBit(type: String) throws {
+        let origin = IntPoint(x: 4, y: 1)
+        var layer = Layer.pixels("Paint", buffer: PixelBuffer(width: 2, height: 1, fill: .white), at: IntPoint(x: 3, y: 1))
+        layer.mask = LayerMask(size: .init(width: 1, height: 1), origin: origin)
+        for linked in [false, true] {
+            // Released Chroma writers used the opposite bit. The rectangle was already absolute.
+            layer.mask?.isLinked = !linked
+            let doc = Document(size: Self.size, layers: [layer])
+            for hasVersion in [false, true] {
+                let old = try Self.written(doc, type) { file in
+                    guard hasVersion else { return Self.released(file) }
+                    return Self.resources(of: file) { list in
+                        list.map { item in
+                            var data = item.bytes
+                            // Last byte of the file version, followed by one byte of alignment.
+                            if item.id == 1057 { data[data.endIndex - 2] = 1 }
+                            return data
+                        }
+                    }
+                }.document
+                #expect(old.activeLayer?.mask?.isLinked == linked)
+                #expect(old.activeLayer?.mask?.origin == origin)
+                let current = try Self.written(old, type).document
+                #expect(current.activeLayer?.mask?.isLinked == linked)
+                #expect(current.activeLayer?.mask?.origin == origin)
+            }
+        }
+    }
+
     /// Files without version info whose look doesn't depend on it keep every setting.
     @Test func versionInfoFollowsTheResourcesThatIdentifyTheWriter() throws {
         var plain = Self.paint("Plain", .white), styled = Self.light(.colorBurn)
@@ -367,7 +397,7 @@ import Testing
                     _ = Self.resources(of: file) { list in
                         #expect(list.prefix(4).map(\.id) == [1005, 1037, 1049, 1057])
                         // Version 1, a merged image, the writer and the reader, and the version of the file.
-                        #expect(list[3].bytes.dropFirst(12) == Data([0, 0, 0, 1, 1]) + Self.name("Chroma") + Self.name("Chroma") + Data([0, 0, 0, 1, 0]))
+                        #expect(list[3].bytes.dropFirst(12) == Data([0, 0, 0, 1, 1]) + Self.name("Chroma") + Self.name("Chroma") + Data([0, 0, 0, 2, 0]))
                         return []
                     }
                     return Self.released(file)

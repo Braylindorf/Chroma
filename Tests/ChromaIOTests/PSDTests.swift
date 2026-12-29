@@ -230,13 +230,14 @@ import Testing
         }
     }
 
-    @Test func hue2PreservesEditedRangesAndTheirRawAngles() throws {
+    @Test(arguments: [false, true])
+    func hue2PreservesEditedRangesAndTheirRawAngles(extended: Bool) throws {
         for colorize in [false, true] {
             var data = Data()
             data.appendBE(UInt16(2))
             data.append(colorize ? 1 : 0)
             data.append(0)
-            for value: Int16 in colorize ? [90, 32, -2, 0, 0, 0] : [0, 25, 0, -21, 5, 9] {
+            for value: Int16 in [-118, 45, 14, -21, 5, 9] {
                 data.appendBE(value)
             }
             let records: [[Int16]] = [
@@ -248,6 +249,15 @@ import Testing
                 [254, 272, 303, 317, 1, 2, 3],
             ]
             for record in records { for value in record { data.appendBE(value) } }
+            if extended {
+                for hue: UInt16 in [0, 14, 14, 344, 348, 0] {
+                    for field: UInt16 in [hue, 100, 50] { data.appendBE(field) }
+                }
+                var partial = ByteReader(data.dropLast())
+                var lost = false
+                let readable = try PSDAdjustments.read("hue2", from: &partial) { lost = true }
+                #expect(readable != nil && lost)
+            }
             var bytes = ByteReader(data)
             guard case .adjustment(let adjustment) = try PSDAdjustments.read("hue2", from: &bytes) else {
                 Issue.record("Missing Hue/Saturation adjustment")
@@ -257,7 +267,7 @@ import Testing
             let block = try #require(PSDAdjustments.write(adjustment).first)
             #expect(block.1 == data)
 
-            var truncated = ByteReader(data.dropLast())
+            var truncated = ByteReader(data.prefix(99))
             #expect(throws: IOError.self) { _ = try PSDAdjustments.read("hue2", from: &truncated) }
             var badShift = data
             // Red hue shift at byte 24. Replace it with +512, outside the signed degree range.
@@ -280,6 +290,20 @@ import Testing
                         continue
                     }
                     #expect(actual == adjustment)
+                    guard case .hueSaturation(var params) = actual else {
+                        Issue.record("Expected Hue/Saturation")
+                        continue
+                    }
+                    #expect(params.colorize == colorize)
+                    #expect(SIMD3(params.hue, params.saturation, params.lightness) == (colorize ? SIMD3(-118, 45, 14) : SIMD3(-21, 5, 9)))
+                    params.colorize.toggle()
+                    #expect(SIMD3(params.hue, params.saturation, params.lightness) == (colorize ? SIMD3(-21, 5, 9) : SIMD3(-118, 45, 14)))
+                    params.hue = 16
+                    params.colorize.toggle()
+                    var expected = data
+                    let index = colorize ? 10 : 4
+                    expected.replaceSubrange(index..<(index + 2), with: [0, 16])
+                    #expect(try PSDAdjustments.write(.hueSaturation(params)).first?.1 == expected)
                 }
             }
         }
@@ -319,6 +343,7 @@ import Testing
             return
         }
         var expected = HueSaturationParams()
+        expected.inactiveValues = SIMD3(0, 25, 0)
         expected[.yellows].hue = 30
         expected[.yellows].boundaries = SIMD4(15, 30, 60, 75)
         #expect(actual == expected)

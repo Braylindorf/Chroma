@@ -174,14 +174,15 @@ enum PSDPatterns {
         private var usedIDs: Set<String> = []
         private var entries = Data()
 
-        mutating func descriptor(_ fill: PatternFill, layout: PSDColorLayout) throws -> Data? {
-            try fields(fill, layout: layout, overlay: false)
+        mutating func descriptor(_ fill: PatternFill, layout: PSDColorLayout, reference: SIMD2<Double>? = nil) throws -> Data? {
+            try fields(fill, layout: layout, overlay: false, reference: reference)
                 .map { PSDDescriptor(type: "null", entries: $0).versionedBytes() }
         }
 
-        mutating func overlay(_ effect: PatternOverlayEffect, layout: PSDColorLayout) throws -> [PSDEffects.Entry]? {
+        mutating func overlay(_ effect: PatternOverlayEffect, layout: PSDColorLayout,
+                              reference: SIMD2<Double>? = nil) throws -> [PSDEffects.Entry]? {
             guard effect.isValid else { throw IOError.writeFailed("invalid Pattern Overlay") }
-            return try fields(effect.fill, layout: layout, overlay: true)
+            return try fields(effect.fill, layout: layout, overlay: true, reference: reference)
         }
 
         /// Whether a Pattern Fill layer gets a descriptor. The writer stores the others as pixels.
@@ -194,7 +195,8 @@ enum PSDPatterns {
                 && fill.pattern.rgba16 == nil && fill.pattern.rgba32f == nil
         }
 
-        private mutating func fields(_ fill: PatternFill, layout: PSDColorLayout, overlay: Bool) throws -> [PSDEffects.Entry]? {
+        private mutating func fields(_ fill: PatternFill, layout: PSDColorLayout, overlay: Bool,
+                                     reference: SIMD2<Double>?) throws -> [PSDEffects.Entry]? {
             guard fill.isValid else { throw IOError.writeFailed("invalid pattern fill") }
             let tile = fill.pattern
             guard overlay ? !fill.hasFiniteDomain && [.rgb, .grayscale, .lab].contains(layout.mode)
@@ -222,9 +224,12 @@ enum PSDPatterns {
                 try Self.append(tile, id: id, gray: layout.mode == .grayscale, to: &entries)
             }
             let pattern = PSDDescriptor(type: "Ptrn", entries: [("Nm  ", .text(tile.name)), ("Idnt", .text(id))])
-            // PSDWriter omits fxrp, so even a linked phase uses the document origin.
+            // The reader adds the pivot once for a linked phase. The sampler stays in document coordinates.
+            var placement = fill
+            if fill.linkWithLayer, let reference { placement.offset -= reference }
+            guard placement.isValid else { throw IOError.writeFailed("invalid PSD pattern phase") }
             let phase = PSDDescriptor(type: "Pnt ", entries: [
-                ("Hrzn", .double(fill.offset.x)), ("Vrtc", .double(fill.offset.y))
+                ("Hrzn", .double(placement.offset.x)), ("Vrtc", .double(placement.offset.y))
             ])
             var fields: [PSDEffects.Entry] = [
                 ("Ptrn", .object(pattern)), ("Scl ", .unit("#Prc", percent)),

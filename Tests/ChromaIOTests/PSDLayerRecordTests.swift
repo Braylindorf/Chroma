@@ -10,7 +10,7 @@ import Testing
     func open(large: Bool = false, depth: UInt16 = 8, mode: UInt16 = 3, bottom: Int32 = 0,
               mask: Data = Data(), channels: [(Int16, Data)] = [], blocks: [(String, Data)] = [],
               resources: Data = Data(), copies: Int = 1, annotations: Bool = false,
-              patterns: Data = Data()) throws -> (document: Document, canSaveInPlace: Bool) {
+              patterns: Data = Data(), flags: UInt8 = 8) throws -> (document: Document, canSaveInPlace: Bool) {
         func length(_ count: Int, to data: inout Data) {
             if large { data.appendBE(UInt64(count)) } else { data.appendBE(UInt32(count)) }
         }
@@ -31,7 +31,7 @@ import Testing
             length(bytes.count, to: &record)
         }
         record.appendTag("8BIMnorm")
-        record.append(contentsOf: [255, 0, 8, 0])
+        record.append(contentsOf: [255, 0, flags, 0])
         try record.appendSized(extra)
         var info = Data()
         info.appendBE(UInt16(copies))
@@ -57,6 +57,76 @@ import Testing
         file.append(section)
         file.append(Data(count: 2 + 256 * Int(planes * depth / 8)))
         return try PSDReader.readForEditing(file, labProfile: { _ in .sRGB }, labConversion: .init())
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func protectionBitsAndRecordFlags(large: Bool, transparency: Bool) throws {
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent(large ? "copy.psb" : "copy.psd")
+            let native = directory.appendingPathComponent("copy.chroma")
+            for bits: UInt32 in [0, 1, 7, 8, 0x8000_0000, 0x8000_0002] {
+                var body = Data()
+                body.appendBE(bits)
+                let input = try open(large: large, bottom: 16, channels: [(0, plane(255))],
+                                     blocks: [("lspf", body)], flags: transparency ? 1 : 0)
+                let all = bits & 0x8000_0000 != 0
+                let expected = all ? LayerLocks.all : LayerLocks(rawValue: Int(bits & 7) | (transparency ? 1 : 0))
+                let layer = try #require(input.document.activeLayer)
+                #expect(layer.locks == expected)
+                #expect(layer.canPaint == !expected.contains(.pixels))
+                #expect(layer.locks.contains(.position) == expected.contains(.position))
+                #expect(input.canSaveInPlace == (!large && bits != 8))
+                try DocumentIO.writeNative(input.document, to: native)
+                var doc = try DocumentIO.read(from: native)
+                func inspect(_ doc: Document, word: UInt32, protectsAlpha: Bool) throws {
+                    try DocumentIO.writePSD(doc, flattened: PixelBuffer(size: size), to: url)
+                    let data = try Data(contentsOf: url)
+                    let blend = try #require(data.range(of: Data("8BIMnorm".utf8)))
+                    #expect(data[blend.upperBound + 2] & 1 == (protectsAlpha ? 1 : 0))
+                    if let tag = data.range(of: Data("8BIMlspf".utf8)) {
+                        var record = ByteReader(data[tag.upperBound...])
+                        #expect(try record.u32() == 4)
+                        #expect(try record.number(UInt32.self) == word)
+                    } else { #expect(word == 0) }
+                }
+                try inspect(doc, word: all ? bits : UInt32(expected.rawValue), protectsAlpha: expected.contains(.transparency))
+                if all {
+                    doc.layers[0].locks.remove(.position)
+                    try inspect(doc, word: 3, protectsAlpha: true)
+                }
+            }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func preservesTransformReferencePoint(large: Bool) throws {
+        try withIOTestDirectory { directory in
+            let native = directory.appendingPathComponent("copy.chroma")
+            let url = directory.appendingPathComponent(large ? "copy.psb" : "copy.psd")
+            for point: SIMD2<Double>? in [nil, SIMD2(8, 8), SIMD2(2.125, 1.625)] {
+                var fields: [(String, Data)] = []
+                if let point {
+                    var bytes = Data()
+                    bytes.appendBE(point.x.bitPattern)
+                    bytes.appendBE(point.y.bitPattern)
+                    fields.append(("fxrp", bytes))
+                }
+                let input = try open(large: large, bottom: 16, channels: [(0, plane(255))], blocks: fields)
+                #expect(input.canSaveInPlace == !large)
+                try DocumentIO.writeNative(input.document, to: native)
+                var doc = try DocumentIO.read(from: native)
+                doc.layers[0].name = "Renamed"
+                try DocumentIO.writePSD(doc, flattened: PixelBuffer(size: size), to: url)
+                let data = try Data(contentsOf: url)
+                let tag = data.range(of: Data("8BIMfxrp".utf8))
+                if let point {
+                    var record = ByteReader(data[try #require(tag).upperBound...])
+                    #expect(try record.u32() == 16)
+                    #expect(try record.number(UInt64.self) == point.x.bitPattern)
+                    #expect(try record.number(UInt64.self) == point.y.bitPattern)
+                } else { #expect(tag == nil) }
+            }
+        }
     }
 
     func rectangle() throws -> Data {
@@ -624,7 +694,7 @@ extension PSDLayerRecordTests {
                     let url = directory.appendingPathComponent(large ? "copy.psb" : "copy.psd")
                     try DocumentIO.writePSD(input.document, flattened: PixelBuffer(width: 16, height: 16), to: url)
                     let copy = try Data(contentsOf: url)
-                    #expect(copy.range(of: Data("8BIMfxrp".utf8)) == nil)
+                    #expect(copy.range(of: Data("8BIMfxrp".utf8)) != nil)
                     try check(PSDReader.read(copy))
                 }
             }

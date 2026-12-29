@@ -92,6 +92,7 @@ enum PSDReader {
         var firstExtraIsSaved = false
         var hasWriterPrefix = false
         var hasVersionInfo = false
+        var hasEarlierMaskLinks = false
 
         init(_ source: inout ByteReader, size: IntSize) throws {
             var savedPathIDs: Set<Int> = []
@@ -118,8 +119,11 @@ enum PSDReader {
                         position = prefix.count
                     }
                 }
-                if signature == "8BIM", id == 1057 { hasVersionInfo = true }
                 var body = try source.section(count)
+                if signature == "8BIM", id == 1057 {
+                    hasVersionInfo = true
+                    hasEarlierMaskLinks = body.data[body.offset..<body.end] == PSDStructure.versionInfo(fileVersion: 1)
+                }
                 try source.skip(count % 2)
                 switch id {
                 case 0x03ED where count >= 12:
@@ -193,9 +197,9 @@ enum PSDReader {
     private struct MaskInfo: Sendable {
         var bounds: IntRect
         let outside: UInt8
-        let flags: UInt8
+        var flags: UInt8
 
-        var linked: Bool { flags & 1 != 0 }
+        var linked: Bool { flags & 1 == 0 }
         var enabled: Bool { flags & 2 == 0 }
         var inverted: Bool { flags & 4 != 0 }
 
@@ -283,6 +287,8 @@ enum PSDReader {
         /// Photoshop's number for the layer, or 0.
         var number: UInt32 = 0
         var locks: LayerLocks = []
+        var lockAll: UInt32?
+        var patternReference: SIMD2<Double>?
         var content: LayerContent?
         var style: LayerStyle?
         var artboard: Artboard?
@@ -296,6 +302,7 @@ enum PSDReader {
         var vectorMaskHidesEffects: Bool?
         /// Set on a record in a Chroma file without version info.
         var keepsEarlierLook = false
+        var usesEarlierMaskLinks = false
         enum FeatherBoundary { case inferred, outside, canvas }
         var featherBoundary = FeatherBoundary.inferred
 
@@ -355,7 +362,7 @@ enum PSDReader {
             /// Repeated records with another value require Save As. The last one counts.
             var blendingOptions: [String: UInt8] = [:]
             var vectorMaskBlock: ByteReader?
-            var patternReference: SIMD2<Double>?
+            var protection: UInt32?
             var alignShape = false
             // Chroma's vector masks use explicit starting planes. The resource
             // prefix and first terminated name are stable across writer versions.
@@ -393,6 +400,7 @@ enum PSDReader {
                     let unicode = try block.unicode()
                     nativeName = settings.hasWriterPrefix && ranges.isEmpty && firstBlock && unicode.last == "\0"
                     keepsEarlierLook = nativeName && !settings.hasVersionInfo
+                    usesEarlierMaskLinks = keepsEarlierLook || (nativeName && settings.hasEarlierMaskLinks)
                     if nativeName { featherBoundary = .outside }
                     name = unicode.last == "\0" ? String(unicode.dropLast()) : unicode
                 case "lfx2", "lmfx", "lfxs", "lrFX":
@@ -441,8 +449,13 @@ enum PSDReader {
                         blend = PSDStructure.blendModes[key] ?? blend
                     }
                 case "lspf":
-                    let value = try block.u32()
-                    locks = LayerLocks(rawValue: value & LayerLocks.all.rawValue)
+                    let value = try block.number(UInt32.self)
+                    if let protection, protection != value { skippedFeature = true }
+                    protection = value
+                    // Artboard protection and future flags have no corresponding local lock.
+                    if value & ~0x8000_0007 != 0 || block.remaining != 0 { skippedFeature = true }
+                    lockAll = value & 0x8000_0000 != 0 ? value : nil
+                    locks = lockAll == nil ? LayerLocks(rawValue: Int(value) & LayerLocks.all.rawValue) : .all
                 case "artb", "artd", "abdd":
                     if let board = try? PSDArtboardDescriptor.read(&block, gray: gray) { artboard = board }
                     else { skippedFeature = true }
@@ -663,7 +676,10 @@ enum PSDReader {
                 if header.mode == .bitmap { losses.insert(.layers) }
                 else { mainLayers = layerInfo }
             }
-            if section.remaining > 0 {
+            if section.remaining > 0 && section.remaining < 4 {
+                // A writer can align the layer info without supplying a global mask length.
+                if try section.bytes(section.remaining).contains(where: { $0 != 0 }) { losses.insert(.documentSettings) }
+            } else if section.remaining > 0 {
                 // The global mask record and the `LMsk` and `FMsk` blocks hold only the color
                 // mask overlays show with. They can appear in any file and carry no samples.
                 try section.skip(section.u32())
@@ -925,7 +941,9 @@ enum PSDReader {
         let generatedShapeMask = (record.usesCachedShape || record.vectorMask != nil) && (record.mask?.flags ?? 0) & 8 != 0
         func maskInfo(_ info: MaskInfo?) -> MaskInfo? {
             guard var info else { return nil }
-            // The link bit governs movement, but PSD stores both rectangles in document space.
+            // Bit zero means unlinked. Earlier Chroma exports used the opposite convention.
+            if legacyMaskCoordinates || record.usesEarlierMaskLinks { info.flags ^= 1 }
+            // Only reverse-order exports used layer-relative coordinates for linked masks.
             if legacyMaskCoordinates, info.linked { info.bounds = info.bounds.offset(by: record.bounds.origin) }
             return info
         }
@@ -983,6 +1001,8 @@ enum PSDReader {
         layer.isClippingMask = record.clipping
         layer.isVisible = record.flags & 2 == 0
         layer.locks = record.locks
+        layer.psdLockAll = record.lockAll
+        layer.psdReferencePoint = record.patternReference
         layer.style = record.style
         layer.layerMaskHidesEffects = record.layerMaskHidesEffects ?? false
         layer.vectorMaskHidesEffects = record.vectorMaskHidesEffects ?? false

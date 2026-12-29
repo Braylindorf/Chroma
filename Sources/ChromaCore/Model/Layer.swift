@@ -716,7 +716,13 @@ public struct Layer: Identifiable, Sendable {
     /// content. Only a document made to be measured has it (`Document.inputOfAdjustment`). It takes effect without clipped layers
     /// too. Files don't store it.
     package var measuredStack: MeasuredStack?
-    public var locks: LayerLocks
+    public var locks: LayerLocks {
+        didSet { if locks != .all { psdLockAll = nil } }
+    }
+    /// A PSD Lock All record can include individual protections in addition to its high bit.
+    package var psdLockAll: UInt32?
+    /// Imported transform pivot in document pixels, also the origin of linked PSD pattern phases.
+    package var psdReferencePoint: SIMD2<Double>?
     public var mask: LayerMask?
     /// A document-space path that clips this layer independently of its pixel mask.
     public var vectorMask: VectorMask?

@@ -124,13 +124,15 @@ import Testing
         }
     }
 
-    @Test func writesLinkedMaskInDocumentCoordinates() throws {
+    @Test(arguments: [false, true])
+    func writesMaskInDocumentCoordinates(linked: Bool) throws {
         try withIOTestDirectory { directory in
             let url = directory.appendingPathComponent("linked-mask.psd")
             let pixels = PixelBuffer(width: 10, height: 10, fill: .white)
             var layer = Layer.pixels("Masked", buffer: pixels, at: IntPoint(x: 3, y: 5))
             let origin = IntPoint(x: 4, y: 7)
-            let mask = LayerMask(size: IntSize(width: 3, height: 2), fill: 128, origin: origin)
+            var mask = LayerMask(size: IntSize(width: 3, height: 2), fill: 128, origin: origin)
+            mask.isLinked = linked
             layer.mask = mask
             try DocumentIO.writePSD(Document(size: pixels.size, layers: [layer]), flattened: pixels, to: url)
             var file = ByteReader(try Data(contentsOf: url))
@@ -147,8 +149,52 @@ import Testing
             #expect(try maskInfo.i32() == origin.y)
             #expect(try maskInfo.i32() == origin.x)
             try maskInfo.skip(9)
-            #expect(try maskInfo.u8() & 1 == 1)
-            #expect(try DocumentIO.read(from: url).activeLayer?.mask?.origin == origin)
+            let flag = maskInfo.offset
+            #expect(try maskInfo.u8() & 1 == (linked ? 0 : 1))
+            let original = try Data(contentsOf: url)
+            for bit: UInt8 in [0, 1] {
+                var copy = original
+                copy[flag] = bit
+                let opened = try PSDReader.read(copy)
+                #expect(opened.activeLayer?.mask?.origin == origin)
+                #expect(opened.activeLayer?.mask?.isLinked == (bit == 0))
+            }
+        }
+    }
+
+    @Test func shortGlobalMaskPaddingStaysInsideTheSection() throws {
+        try withIOTestDirectory { directory in
+            let url = directory.appendingPathComponent("padding.psd")
+            let pixels = PixelBuffer(width: 3, height: 1, fill: .white)
+            var hidden = Layer.pixels("Hidden", buffer: pixels)
+            hidden.isVisible = false
+            let doc = Document(size: pixels.size, layers: [hidden, .pixels("White", buffer: pixels)])
+            try DocumentIO.writePSD(doc, flattened: pixels, to: url)
+            let seed = try Data(contentsOf: url)
+            var file = ByteReader(seed)
+            try file.skip(26)
+            try file.skip(file.u32())
+            try file.skip(file.u32())
+            let sectionStart = file.offset
+            var body = try file.section(file.u32())
+            let start = body.offset
+            try body.skip(body.u32())
+            let layers = seed[start..<body.offset]
+            func read(_ tail: Data) throws -> (document: Document, canSaveInPlace: Bool) {
+                var copy = seed.prefix(sectionStart)
+                try copy.appendSized(layers + tail)
+                copy.append(seed[file.offset...])
+                return try PSDReader.readForEditing(copy, labProfile: { _ in .sRGB }, labConversion: .init())
+            }
+            var overlay = Data()
+            try overlay.appendSized(Data(repeating: 1, count: 16))
+            for tail in [Data(), Data(count: 2), Data(count: 4), overlay, Data([0, 1])] {
+                let result = try read(tail)
+                #expect(result.document.layers.map(\.isVisible) == [false, true])
+                #expect(result.document.layers.last?.raster?.pixel(atDocument: .zero) == RGBA.white.premultiplied)
+                #expect(result.canSaveInPlace == (tail != Data([0, 1])))
+            }
+            #expect(throws: IOError.self) { _ = try read(Data([0, 0, 0, 4, 1])) }
         }
     }
 

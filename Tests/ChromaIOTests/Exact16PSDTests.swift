@@ -471,7 +471,7 @@ private struct Exact16PSD {
         let mask = try #require(document.layers.first?.mask)
         #expect(mask.origin == maskBounds.origin && mask.size == maskBounds.size)
         #expect(mask.wordBuffer?.data == maskCodes.map { invertedMask ? ~$0 : $0 })
-        #expect(mask.defaultValue == (invertedMask ? 128 : 127) && mask.isLinked)
+        #expect(mask.defaultValue == (invertedMask ? 128 : 127) && !mask.isLinked)
         #expect(mask.psdInverted == invertedMask)
         let hidden = try #require(document.layers[1].raster)
         #expect(hidden.contentBounds() == nil && hidden.losslessBounds() != nil)
