@@ -193,7 +193,8 @@ public enum ImageOps {
     }
 
     /// The caller checks the side limits. A sized crop can use a larger intermediate frame before resampling.
-    static func cropFrame(_ doc: Document, to rect: IntRect, deletePixels: Bool) -> Document {
+    static func cropFrame(_ doc: Document, to rect: IntRect, deletePixels: Bool,
+                          shouldContinue: () -> Bool = { true }) -> Document {
         guard InkOperation.crop.reason(mode: doc.colorMode, depth: doc.bitDepth) == nil,
               !rect.isEmpty, fitsSelection(rect.size, in: doc) else { return doc }
         let delta = IntPoint(x: -rect.x, y: -rect.y)
@@ -207,6 +208,7 @@ public enum ImageOps {
         let shift = CGAffineTransform(translationX: Double(delta.x), y: Double(delta.y))
         let bounds = out.bounds
         walk(&out.layers) { layer in
+            guard shouldContinue() else { return }
             let oldGradientBounds = gradientBounds(layer, in: doc.bounds)
             if var board = layer.artboard {
                 board.rect = board.rect.offset(by: delta)
@@ -215,7 +217,7 @@ public enum ImageOps {
             VectorGeometry.translate(&layer, by: delta, colorSpace: colorSpace, format: doc.pixelFormat)
             if deletePixels {
                 clipRaster(&layer, to: bounds, format: doc.pixelFormat)
-                if var mask = layer.mask {
+                if var mask = layer.mask, !bounds.contains(mask.bounds.offset(by: mask.origin)) {
                     let kept = mask.bounds.offset(by: mask.origin).intersection(bounds)
                     let local = kept.offsetBy(dx: -mask.origin.x, dy: -mask.origin.y)
                     if let words = mask.wordBuffer {
@@ -231,6 +233,7 @@ public enum ImageOps {
             if layer.mask?.featherCanvas != nil { layer.mask?.featherCanvas = bounds.size }
             mapGradient(&layer, from: oldGradientBounds, newCanvas: bounds, by: shift)
         }
+        guard shouldContinue() else { return doc }
         out.guides = mappedGuides(doc.guides, by: shift)
         out.mapAnnotations(by: shift)
         return out
@@ -241,10 +244,9 @@ public enum ImageOps {
         if layer.withInks({ $0.clip(to: bounds) }) != nil { return }
         guard layer.kind != .text, layer.kind != .shape else { return }
         layer.withRaster { raster in
-            if raster.surface.format == .rgba16u {
-                raster = raster.clippingExact16(to: bounds)
+            if raster.surface.format == format || raster.surface.format == .rgba16u || format == .rgba16u {
+                raster = raster.clipping(to: bounds)
             } else {
-                let format = format == .rgba16u ? raster.surface.format : format
                 if let clipped = ImageResampler.raster(raster, source: bounds, mapping: ImageMapping(.identity),
                                                        interpolation: .nearestNeighbor, format: format) {
                     raster = clipped
@@ -718,10 +720,7 @@ public enum ImageOps {
     }
 
     static func walk(_ layers: inout [Layer], _ edit: (inout Layer) -> Void) {
-        for i in layers.indices {
-            edit(&layers[i])
-            layers[i].withChildren { walk(&$0, edit) }
-        }
+        for i in layers.indices { layers[i].editTree(edit) }
     }
 
     static func mapCanvasAnnotations(_ doc: inout Document, by transform: CGAffineTransform) {

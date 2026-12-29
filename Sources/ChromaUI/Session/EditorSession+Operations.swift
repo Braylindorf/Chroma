@@ -12,11 +12,21 @@ public extension EditorSession {
     // MARK: Layer selection
 
     func selectLayer(_ id: LayerID, extend: Bool = false) {
-        changeLayerFocus { d in
+        changeLayerFocus { [layerRows] d in
             if extend {
                 if d.selectedLayerIDs.contains(id), d.selectedLayerIDs.count > 1 {
                     d.selectedLayerIDs.remove(id)
-                    if d.activeLayerID == id { d.activeLayerID = d.selectedLayerIDs.first }
+                    if d.activeLayerID == id {
+                        // Prefer the closest selected row, breaking ties toward the top of the panel.
+                        let rows = layerRows.rows
+                        let index = rows.firstIndex { $0.id == id } ?? 0
+                        let selected = d.selectedLayerIDs
+                        let nearest = rows.indices.lazy.filter { selected.contains(rows[$0].id) }
+                            .min { abs($0 - index) < abs($1 - index) }
+                        // A collapsed group can hide every remaining selection.
+                        d.activeLayerID = nearest.map { rows[$0].id }
+                            ?? d.layerTree.first { selected.contains($0.layer.id) }?.layer.id
+                    }
                 } else {
                     d.selectedLayerIDs.insert(id); d.activeLayerID = id
                 }

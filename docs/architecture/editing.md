@@ -385,7 +385,7 @@ A tool can hold three kinds of unfinished work:
 | Pending geometry, parameters or a snapshot | Free Transform, the Crop frame, a polygonal lasso, a lifted selection, inline text editing | `commitPending` / `cancelPending` |
 | Work still running on a worker after mouse-up | A large brush stroke, shape or edited shape outline (`supportsDeferredBrushCommit`), a rectangular or elliptical marquee, a closed freehand or polygonal lasso | `resolvePendingPaint` |
 | An applied Free Transform whose pixels are being made | Free Transform after Return | `resolvePendingPaint` or `resolvePendingBeforeCommand` finishes it, unless the command deletes one of its layers. Escape cancels it. |
-| Released selection or perspective crop being applied | Selection Brush, single-pixel marquees, closed Magnetic Lasso, Perspective Crop after Return | `resolvePendingBeforeCommand` finishes it before a command. History cancels pending work. |
+| Released selection or crop being applied | Selection Brush, single-pixel marquees, closed Magnetic Lasso, Crop and Perspective Crop after Return | `resolvePendingBeforeCommand` finishes it before a command. History cancels pending work. |
 | Foreground analysis still running after mouse-up or menu invocation | Object Selection, Select Subject | `resolvePendingBeforeCommand` cancels without waiting |
 
 A tool reports unfinished work through `hasPendingState`, including a released stroke awaiting commit.
@@ -611,7 +611,7 @@ one worker's rules onto another kind of work.
 | Path perspective preview | `Path/PathTransform.swift` | The same queue, fitting the outline that the overlay draws. |
 | Selection masks | `Selection/SelectionWork.swift` | A serial worker builds large selection masks. Magic Wand, Grow, Similar and Quick Selection read their colors and match them there on canvases over 512 × 512 pixels, and inside the event on smaller ones. A command, a tool switch or a press with another tool finishes waiting work first. Quick Selection queues strokes in order. Each takes its colors at the press, starts from the preceding selection and commits a step if it changes the selection. Escape drops only the newest Magic Wand click or Quick Selection stroke, so earlier edits finish even when the worker is busy. History commands cancel a stroke under the pointer and finish earlier strokes. Undo drops a single waiting match. With several released strokes or Magic Wand clicks waiting, Undo finishes them and takes back the last step. Redo and history jumps finish released work first. Results publish only while the live document, active layer and base selection still match. |
 | Edge tracing | `Selection/MagneticTrace.swift` | The Magnetic Lasso and Freeform Pen share `MagneticTraceGesture`. Its worker takes the newest waiting pointer sample and caches a bounded composite gradient window. The gesture discards traces from an obsolete anchor or document state. |
-| Perspective Crop | `Selection/PerspectiveCropTool.swift` | Large crops resample an immutable document on a worker. The tool validates the document checkpoint before publishing the whole crop as one step. |
+| Crop and Perspective Crop | `Selection/CropJob.swift` | One serial queue processes large crops on immutable document snapshots. Each tool validates the document checkpoint before publishing the whole crop as one step. |
 | Free Transform | `Selection/TransformContent.swift` | `TransformJob` makes the pixels of a transform applied with Return on the serial transform queue, one layer at a time. The tool publishes the result as one step if the document is still the one it began from. |
 | Foreground analysis | `Selection/ObjectSelectionTool.swift`, `ForegroundMask.swift` | Object Selection and Select ▸ Subject share a cancellable Vision worker and status-bar progress. The analysis image is bounded to 1024 px on the longest side. The returned mask maps back to the drawn rectangle or lasso, or the full canvas for Subject. |
 
@@ -1182,6 +1182,13 @@ fields. Return applies one history step when the output changes. Raster pixels, 
 use the combined inverse transform for a sized rotation, while guides, slices, samplers, artboards,
 paths and editable layers follow the geometry of rotation, crop and Image Size. Turning off Delete
 Cropped Pixels keeps off-canvas raster pixels and masks. Rotation and sizing require resampling support.
+
+Return checks dimensions before submitting a large crop to the worker. Commands, including Save, group
+disclosure changes and tool switches, finish a submitted crop first. Escape and history changes cancel
+one still on the worker. A submitted crop moves the current viewport center and publishes one history
+step only if the document still matches its snapshot. An ordinary layer command leaves an unsubmitted
+frame in place. Clipping rasters in their native format keeps their tile grid and shares whole retained
+tiles. Only the portions of edge tiles outside the new canvas are cleared.
 
 Native CMYK Crop translates the sparse ink rasters, then clips only boundary tiles when Delete
 Cropped Pixels is on. Whole kept tiles share their allocations, including ink at zero coverage. Canvas

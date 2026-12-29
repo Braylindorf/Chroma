@@ -928,7 +928,7 @@ extension Layer {
 
     /// Visit a subtree in place without keeping a Layer on the worker stack per group.
     /// A throwing conversion still restores the children to their parents.
-    mutating func editTree(_ edit: (inout Layer) throws -> Void) rethrows {
+    package mutating func editTree(_ edit: (inout Layer) throws -> Void) rethrows {
         try edit(&self)
         try withChildren { roots in
             var parents: [(siblings: [Layer], index: Int)] = []

@@ -169,6 +169,9 @@ A case the torture matrix cannot pass yet is listed in `TortureKnownIssues` with
 `withKnownIssue`, so the suite stays green. When a fix makes a listed case pass, the suite fails with "known
 issue was not recorded": delete the entry in the same change. Add an entry only for a failure that cannot be
 fixed in the change that finds it. `ToolTortureTiming` enforces a 1 ms drag p95 budget for every tool.
+For Crop, its finish metric times Return with overlay updates. The harness drains submitted work
+after timing. The separate `tools_crop_commit_ms` metric in `BenchSelectionTools` measures the
+synchronous commit including clipping.
 
 ## Measuring
 

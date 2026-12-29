@@ -542,7 +542,7 @@ final class TortureRun {
     func finish() {
         canvas.endTextEditing(commit: true)
         if s.activeTool.hasPendingState { canvas.key(.return) }
-        if tool.id == .magneticLasso || tool.id == .perspectiveCrop, toolInstance.hasPendingState {
+        if tool.id == .magneticLasso || tool.category == .crop, toolInstance.hasPendingState {
             s.endPendingToolEdits()
         }
         // A tool that is no longer active keeps nothing pending: deactivate commits it.
