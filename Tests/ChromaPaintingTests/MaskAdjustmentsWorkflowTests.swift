@@ -1,5 +1,6 @@
 import AppKit
 import ChromaCore
+import ChromaIO
 @testable import ChromaTestSupport
 import ChromaTools
 @testable import ChromaUI
@@ -8,6 +9,105 @@ import Testing
 
 @MainActor @Suite(.serialized) struct MaskAdjustmentsWorkflowTests {
     private typealias F = VectorMaskFixture
+
+    @Test(arguments: [PixelFormat.rgba8, .rgba16u, .rgba32f])
+    func ungroupKeepsHideAll(_ format: PixelFormat) throws {
+        let white = PixelBuffer(width: F.size.width, height: F.size.height, fill: .white)
+        let child = Layer.pixels("White", buffer: white, format: format)
+        let group = Layer.group("Group", children: [child])
+        let s = F.session(ChromaCore.Document(size: F.size, pixelFormat: format, layers: [group]))
+        s.addMask(group.id, .hideAll)
+        let mask = try #require(s.document.activeLayer?.mask)
+        let before = s.history.current.id
+        try #require(try F.canvas(s).isFullyTransparent)
+
+        try F.choose("Ungroup Layers", s, group.id)
+        #expect(s.document.layers.map(\.id) == [child.id])
+        #expect(s.document.activeLayer?.mask?.identity == mask.identity)
+        #expect(try F.canvas(s).isFullyTransparent)
+        s.undo()
+        #expect(s.history.current.id == before)
+        #expect(s.document.layer(group.id)?.mask?.identity == mask.identity)
+        #expect(s.document.layer(child.id)?.mask == nil)
+        s.redo()
+        #expect(s.document.layer(child.id)?.mask?.identity == mask.identity)
+    }
+
+    @Test func ungroupKeepsAdjustedMasksThroughReopen() throws {
+        let child = F.pixels("Subject")
+        var group = Layer.group("Group", children: [child])
+        var mask = LayerMask(size: IntSize(width: 16, height: 20), fill: 0, origin: IntPoint(x: 12, y: 8))
+        mask.setWordBuffer(GrayMask16(size: mask.size, value: 32_769))
+        mask.isLinked = false
+        mask.adjustments = MaskAdjustments(density: 0.8, feather: 2)
+        group.mask = mask
+        group.vectorMask = try F.vectorMask()
+        group.layerMaskHidesEffects = true
+        group.vectorMaskHidesEffects = true
+        let s = F.session(try F.document(.init(mode: .rgb, depth: .sixteen), [group]))
+        let before = try F.canvas(s)
+        s.beginMaskPreview(for: group.id)
+        s.updatePreview { $0.updateLayer(group.id) { $0.mask?.isEnabled = false } }
+        s.ungroup(group.id)
+        let moved = try #require(s.document.layer(child.id)?.mask)
+        #expect(moved.identity == mask.identity)
+        #expect(try F.canvas(s) == before)
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).chroma")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try DocumentIO.writeNative(s.document, to: url)
+        let reopened = F.session(try DocumentIO.read(from: url))
+        let saved = try #require(reopened.document.activeLayer)
+        let restored = try #require(saved.mask)
+        #expect(restored.wordBuffer == mask.wordBuffer)
+        #expect(restored.origin == mask.origin && restored.defaultValue == mask.defaultValue)
+        #expect(restored.adjustments == mask.adjustments && !restored.isLinked && restored.isEnabled)
+        #expect(saved.vectorMask == group.vectorMask)
+        #expect(saved.layerMaskHidesEffects && saved.vectorMaskHidesEffects)
+        #expect(try F.canvas(reopened) == before)
+    }
+
+    @Test func ungroupRefusesToDiscardOrReshapeAMask() throws {
+        let child = F.pixels("Child")
+        var masked = child, styled = child, clipped = child, dissolved = child
+        masked.mask = LayerMask(size: F.size)
+        var style = LayerStyle()
+        style.dropShadow = DropShadowEffect()
+        styled.style = style
+        clipped.isClippingMask = true
+        dissolved.blendMode = .dissolve
+        var styledGroup = Layer.group("Styled", children: [child])
+        styledGroup.style = style
+        var faded = Layer.group("Faded", children: [child])
+        faded.opacity = 0.5
+        for var group in [Layer.group("Empty"), .group("Many", children: [child, F.pixels("Other")]),
+                          .group("Masked", children: [masked]), .group("Shadow", children: [styled]),
+                          .group("Clipped", children: [clipped]), .group("Dissolve", children: [dissolved]),
+                          styledGroup, faded] {
+            group.mask = LayerMask(size: F.size, fill: 0)
+            let s = try F.session([F.pixels("Below"), group])
+            let reason = try #require(s.availability.ungroup, "\(group.name)")
+            #expect(reason.contains("mask"))
+            try F.expectRefused("Ungroup Layers", s, group.id, reason)
+            #expect(s.document.layer(group.id)?.mask?.identity == group.mask?.identity)
+        }
+    }
+
+    @Test func ungroupCannotExposeAMaskedChildAsTheBackground() throws {
+        var child = F.pixels("Locked in position")
+        child.locks = .position
+        var group = Layer.group("Group", children: [child])
+        group.mask = LayerMask(size: F.size, fill: 128)
+        var hole = F.pixels("Knockout")
+        hole.knockout = .deep
+        hole.fillOpacity = 0
+        let s = try F.session([group, hole])
+        let before = try F.canvas(s)
+        try #require(before.isFullyTransparent)
+        s.ungroup(group.id)
+        #expect(try F.canvas(s).isFullyTransparent)
+        #expect(s.document.layer(group.id)?.mask?.identity == group.mask?.identity)
+    }
 
     @Test(arguments: F.Mode.all)
     private func liveAdjustmentSelectionAndApply(mode: F.Mode) throws {

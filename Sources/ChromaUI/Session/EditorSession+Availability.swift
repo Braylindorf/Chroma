@@ -237,11 +237,31 @@ public extension EditorSession {
 
         /// Ungrouping removes the group and keeps its children, so an empty group goes the way of a deleted layer.
         func ungroup(for id: LayerID?) -> String? {
-            guard let l = layer(id), let children = l.children else { return "Select a group to ungroup." }
-            if l.vectorMask != nil, children.count != 1 || children.first?.vectorMask != nil {
+            guard let id, let siblings = doc.siblings(of: id) else { return "Select a group to ungroup." }
+            let group = siblings.layers[siblings.index]
+            guard let children = group.children else { return "Select a group to ungroup." }
+            if group.vectorMask != nil, children.count != 1 || children.first?.vectorMask != nil {
                 return "Keep the layers grouped to retain the group’s vector mask."
             }
-            return children.isEmpty ? EditorSession.lastLayerDeletionReason(in: doc, removing: [l.id]) : nil
+            if group.mask != nil {
+                guard children.count == 1, let child = children.first, child.mask == nil else {
+                    return "The group’s mask needs a single layer with no layer mask of its own."
+                }
+                // A group mask clips the finished composite. A child mask can instead shape effects,
+                // change a clipping stack or act before the child blends with its backdrop.
+                guard group.isVisible, group.artboard == nil, group.opacity == 1, group.fillOpacity == 1,
+                      group.blendMode == .passThrough || group.blendMode == .normal,
+                      group.knockout == .none, group.style?.drawsEffects != true, !group.isClippingMask,
+                      !Document.hasClippedLayers(above: siblings.index, in: siblings.layers),
+                      !child.isGroup, child.kind != .adjustment, child.blendMode == .normal,
+                      child.knockout == .none, child.style?.drawsEffects != true, !child.isClippingMask else {
+                    return "Keep the layers grouped to preserve how the mask affects the image."
+                }
+                if child.isBackgroundLayer, doc.layers.first?.id == id, Layer.revealsBackground(doc.layers) {
+                    return "Keep the group so a knockout won’t reveal the masked layer as the Background."
+                }
+            }
+            return children.isEmpty ? EditorSession.lastLayerDeletionReason(in: doc, removing: [id]) : nil
         }
 
         public var hasMask: String? { activeLayer?.mask == nil ? "The layer has no mask." : nil }

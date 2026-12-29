@@ -787,10 +787,20 @@ public extension EditorSession {
     }
 
     func ungroup(_ id: LayerID) {
+        endPreviewIfNeeded()
         endPendingToolEdits()
         if let reason = availability.ungroup(for: id) { showMessage(reason); return }
         guard let g = document.layer(id), var kids = g.children else { return }
-        if kids.count == 1, let vectorMask = g.vectorMask { kids[0].vectorMask = vectorMask }
+        if kids.count == 1 {
+            if let mask = g.mask {
+                kids[0].mask = mask
+                kids[0].layerMaskHidesEffects = g.layerMaskHidesEffects
+            }
+            if let vectorMask = g.vectorMask {
+                kids[0].vectorMask = vectorMask
+                kids[0].vectorMaskHidesEffects = g.vectorMaskHidesEffects
+            }
+        }
         perform("Ungroup Layers") { d in
             let next = kids.last?.id ?? d.neighbor(of: id, removing: [id])
             var anchor = id
