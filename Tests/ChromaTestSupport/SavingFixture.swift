@@ -17,14 +17,17 @@ package func layerCount(_ url: URL) throws -> Int { try DocumentIO.read(from: ur
 /// Holds a worker until `open`, as a slow disk or a server that stopped responding does, and tells when it is through.
 package final class WorkerGate: Sendable {
     private let gate = DispatchSemaphore(value: 0)
-    private let ended = Mutex(false)
+    private enum State { case idle, started, ended }
+    private let state = Mutex(State.idle)
 
     package init() {}
     package func open() { gate.signal() }
-    package var hasEnded: Bool { ended.withLock { $0 } }
+    package var hasStarted: Bool { state.withLock { $0 != .idle } }
+    package var hasEnded: Bool { state.withLock { $0 == .ended } }
     package func hold<T>(_ work: () throws -> T) rethrows -> T {
+        state.withLock { $0 = .started }
         gate.wait()
-        defer { ended.withLock { $0 = true } }
+        defer { state.withLock { $0 = .ended } }
         return try work()
     }
 }

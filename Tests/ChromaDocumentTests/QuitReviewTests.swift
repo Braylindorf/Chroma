@@ -134,6 +134,7 @@ import Testing
             let old = try Data(contentsOf: file)
             session.newLayer()
             export(session, to: file, after: gate)
+            try #require(await eventually { gate.hasStarted })
             session.markSavedAtCurrentState()
             let quit = QuitRequest()
             #expect(quit.ask(app) == .terminateLater)
@@ -170,6 +171,8 @@ import Testing
             defer { gate.open(); window.close() }
             session.newLayer()
             save(session, to: file, after: gate)
+            // Stop can cancel a queued write before it ever enters the worker we check below.
+            try #require(await eventually { gate.hasStarted })
             let quit = QuitRequest()
             if quits { #expect(quit.ask(app) == .terminateLater) } else { window.window.performClose(nil) }
             try #require(await eventually(within: 10) { question(window, about: "A.psd") != nil }, "waits without a way out")
