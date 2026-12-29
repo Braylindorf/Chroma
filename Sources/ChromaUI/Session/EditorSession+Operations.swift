@@ -849,7 +849,7 @@ public extension EditorSession {
         guard document.colorMode != .cmyk else { showMessage("\(name) requires native CMYK pixel support."); return }
         endPendingToolEdits()
         guard let id = document.activeLayerID, let l = document.layer(id) else { showMessage("Select a layer first."); return }
-        guard l.kind == .pixels else { showMessage("“\(l.name)” isn't a pixel layer. Rasterize it first."); return }
+        guard l.kind == .pixels else { showMessage(Self.nonPixelLayerReason(l)); return }
         guard !l.locks.contains(.pixels) else { showMessage("“\(l.name)” is locked."); return }
         let snapshot = document
         try performImmediately(name) { d in try d.updateLayer(id) { layer in try layer.withPixels { try body(&$0, snapshot) } } }

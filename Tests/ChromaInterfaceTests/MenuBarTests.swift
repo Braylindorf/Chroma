@@ -197,7 +197,7 @@ import Testing
                 #expect(s.document.activeLayer?.mask?.revision != mask && s.history.current.name == "Invert")
                 s.paintTarget = .pixels
                 await bar.expect("its pixels don't") { !paints.contains(where: bar.enabled.contains) }
-                #expect(bar.item("Filter ▸ Blur ▸ Gaussian Blur…")?.toolTip == "“\(s.document.activeLayer?.name ?? "")” isn't a pixel layer. Rasterize it first.")
+                #expect(bar.item("Filter ▸ Blur ▸ Gaussian Blur…")?.toolTip == "“\(s.document.activeLayer?.name ?? "")” isn't a pixel layer. Select a pixel layer.")
             }
         }
     }

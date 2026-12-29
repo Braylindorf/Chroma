@@ -106,7 +106,7 @@ extension EditorSession {
     /// Why the active layer can't take a destructive pixel edit, or nil when it can.
     var pixelEditProblem: String? {
         guard let l = document.activeLayer else { return "Select a layer first." }
-        guard l.kind == .pixels else { return "“\(l.name)” isn't a pixel layer. Rasterize it first." }
+        guard l.kind == .pixels else { return Self.nonPixelLayerReason(l) }
         if l.locks.contains(.pixels) { return "“\(l.name)” is locked." }
         if !l.isVisible { return "“\(l.name)” is hidden. Show it to edit its pixels." }
         return nil

@@ -467,7 +467,9 @@ import Testing
         #expect(handled, "the key was answered")
         #expect(s.history.entries.count == 1 && s.isFreeTransforming && readout.box == box && readout.numbers == numbers)
         #expect(DocPrint(s.document) == before && (s.transformPreview != nil) == scaled)
-        #expect(s.statusMessage == "“Subject” isn't a pixel layer. Rasterize it first.")
+        #expect(s.statusMessage == (kind == .group
+            ? "“Subject” isn't a pixel layer. Select a pixel layer."
+            : "“Subject” isn't a pixel layer. Rasterize it first."))
     }
 
     /// A guard for the order in which Delete finishes pending tools, which was already right: a released marquee becomes

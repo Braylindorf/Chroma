@@ -1,7 +1,10 @@
 import ChromaCore
 import ChromaRender
 @testable import ChromaTestSupport
+import ChromaTools
 @testable import ChromaUI
+import CoreGraphics
+import Foundation
 import Testing
 
 /// Filter menu ▸ dialog ▸ live preview ▸ OK, through the real session in the modes that gate filters.
@@ -138,6 +141,46 @@ import Testing
             session.activeDialog = dialog
             #expect(session.activeDialog == nil)
             #expect(session.statusMessage == session.inkReason(operation))
+        }
+    }
+
+    @Test func pixelEditReasonsOnlyAskToRasterizeLayersThatCanBeRasterized() throws {
+        let space = ColorProfile.sRGB.cgColorSpace
+        let shape = ShapeContent(kind: .ellipse, rect: CGRect(x: 4, y: 4, width: 16, height: 16), fill: .black)
+        let text = TextContent(string: "Type", fontName: "Helvetica", fontSize: 16, color: .black, origin: CGPoint(x: 4, y: 20))
+        let pattern = ChromaCore.Pattern(name: "Tile", width: 1, height: 1, rgba8: Data([0, 0, 0, 255]))
+        let cases: [(layer: Layer, canRasterize: Bool)] = [
+            (Layer(name: "Type", content: .text(text, rendered: TextRenderer.render(text, colorSpace: space, format: .rgba8))), true),
+            (Layer(name: "Shape", content: .shape(shape, rendered: ShapeRenderer.render(shape, colorSpace: space, format: .rgba8))), true),
+            (Layer(name: "Solid", content: .solidColor(.black)), true),
+            (Layer(name: "Gradient", content: .gradientFill(GradientFill(gradient: .blackWhite))), true),
+            (Layer(name: "Pattern", content: .patternFill(PatternFill(pattern: pattern))), true),
+            (.group("Group", children: [.pixels("Child")]), false),
+            (.artboard("Board", Artboard(rect: IntRect(size: Self.size)), children: [.pixels("Child")]), false),
+            (Layer(name: "Levels", content: .adjustment(AdjustmentKind.levels.defaultValue)), false),
+        ]
+        let pixelDoc = Document(size: Self.size, layers: [.pixels("Pixels")])
+        let pixelSession = EditorSession(document: pixelDoc, name: "Pixel layer", app: AppModel())
+        #expect(pixelSession.availability.exactPixelEdit == nil && pixelSession.availability.filterTarget == nil && pixelSession.pixelEditProblem == nil)
+
+        for (layer, canRasterize) in cases {
+            let doc = Document(size: Self.size, layers: [.pixels("Base"), layer])
+            let s = EditorSession(document: doc, name: "Pixel edit reasons", app: AppModel())
+            s.selectLayer(layer.id)
+            s.paintTarget = .pixels
+            #expect((s.availability.rasterize == nil) == canRasterize, "\(layer.name)")
+            let expected = canRasterize
+                ? "“\(layer.name)” isn't a pixel layer. Rasterize it first."
+                : "“\(layer.name)” isn't a pixel layer. Select a pixel layer."
+            #expect(s.availability.exactPixelEdit == expected, "\(layer.name)")
+            #expect(s.availability.needsPixelLayer == expected, "\(layer.name)")
+            #expect(s.availability.fill == expected, "\(layer.name)")
+            #expect(s.availability.filterTarget == expected, "\(layer.name)")
+            #expect(s.pixelEditProblem == expected, "\(layer.name)")
+            s.statusMessage = nil
+            s.editActivePixels("Test") { _, _ in Issue.record("edited non-pixel layer \(layer.name)") }
+            #expect(s.statusMessage == expected, "\(layer.name)")
+            #expect(expected.contains("Rasterize") == canRasterize, "\(layer.name)")
         }
     }
 }

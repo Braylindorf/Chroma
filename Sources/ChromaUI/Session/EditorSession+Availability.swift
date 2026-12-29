@@ -30,7 +30,7 @@ public extension EditorSession {
 
         var exactPixelEdit: String? {
             guard let l = activeLayer else { return "Select a layer first." }
-            if l.kind != .pixels { return "“\(l.name)” isn't a pixel layer. Rasterize it first." }
+            if l.kind != .pixels { return EditorSession.nonPixelLayerReason(l) }
             if l.locks.contains(.pixels) { return "“\(l.name)” is locked." }
             return nil
         }
@@ -432,6 +432,16 @@ extension EditorSession {
 
     static func lastLayerDeletionReason(in document: Document, removing ids: Set<LayerID>) -> String? {
         document.lastLayerDeletionReason(removing: ids)
+    }
+
+    /// Why a non-pixel layer can't take pixel edits. Only kinds Rasterize accepts are told to rasterize.
+    static func nonPixelLayerReason(_ layer: Layer) -> String {
+        switch layer.kind {
+        case .text, .shape, .solidColor, .gradientFill, .patternFill:
+            "“\(layer.name)” isn't a pixel layer. Rasterize it first."
+        default:
+            "“\(layer.name)” isn't a pixel layer. Select a pixel layer."
+        }
     }
 
     static func rasterizeReason(_ layer: Layer, in document: Document) -> String? {
