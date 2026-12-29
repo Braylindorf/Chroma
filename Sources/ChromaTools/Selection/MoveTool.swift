@@ -467,7 +467,9 @@ final class MoveTool: Tool, TransformHost, SnapFeedbackProviding {
             } ?? false
         }
         guard movable.contains(where: { doc.isEffectivelyVisible($0) && hasContent($0) }) else {
-            if movable.contains(where: hasContent) { ctx.showMessage("The selected layers have no visible content to move.") }
+            ctx.showMessage(movable.contains(where: hasContent)
+                ? "The selected layers have no visible content to move."
+                : "The selected layers have no content to move.")
             return nil
         }
         var gesture = MoveGesture(base: doc, start: origin, target: .layers(movable))

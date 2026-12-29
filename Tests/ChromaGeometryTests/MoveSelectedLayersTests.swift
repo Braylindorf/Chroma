@@ -398,9 +398,13 @@ import Testing
         }
     }
 
-    /// Adjustments and fills without a linked mask have no place on the canvas. Only a position lock is called a lock.
-    @Test(arguments: [Storage.rgb8, .rgb16, .rgb32, .gray8, .lab8, .cmyk8], Gesture.allCases)
+    /// Adjustments, fills without a linked mask and empty pixel layers have nothing on the canvas. Only a position lock is called a lock.
+    @Test(arguments: [Storage.rgb8, .rgb16, .rgb32, .gray8, .lab8, .cmyk8, .cmyk16], Gesture.allCases)
     func rowsWithNothingToMoveSaySo(storage: Storage, gesture: Gesture) throws {
+        let empty = storage.isInk
+            ? Layer(name: "Empty", content: .inks(CMYKRaster(format: storage == .cmyk8 ? .cmyk8 : .cmyk16)))
+            : Layer(name: "Empty", content: .pixels(RasterContent(format: storage.format)))
+        let emptyGroup = Layer.group("Empty Group", children: [empty])
         let levels = Layer(name: "Levels", content: .adjustment(AdjustmentKind.levels.defaultValue))
         var unlinked = Layer(name: "Unlinked", content: .adjustment(AdjustmentKind.levels.defaultValue))
         unlinked.mask = LayerMask(size: Self.size, fill: 255)
@@ -410,7 +414,8 @@ import Testing
         locked.locks = .position
         let group = Layer.group("Group", children: [locked])
         let nothing = "The selected layers have no content to move.", lock = "There are no unlocked layers to move."
-        for (rows, reason) in [([levels], nothing), ([unlinked], nothing), ([color], nothing), ([levels, color], nothing),
+        for (rows, reason) in [([empty], nothing), ([emptyGroup], nothing), ([empty, levels], nothing),
+                               ([levels], nothing), ([unlinked], nothing), ([color], nothing), ([levels, color], nothing),
                                ([locked], lock), ([levels, locked], lock), ([group], lock), ([color, group], lock)] {
             let s = try session([layer("Base", storage)] + rows, storage)
             selectRows(s, rows)
