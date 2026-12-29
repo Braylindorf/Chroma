@@ -151,6 +151,10 @@ a stroke through SwiftUI costs main-thread layout work on a large document. Thei
 `PanelControlsAppKit.swift` and `LayersListControls.swift`. Both versions of a control read the same
 tokens to stay visually identical.
 
+Command-clicking the active layer out of a multi-selection activates the nearest selected row in
+the Layers panel. Ties go to the row above it. When all remaining selections are inside collapsed
+groups, the first selected layer in document traversal order becomes active.
+
 Wrap new main-thread work in the `PerfSignpost` categories (`input`, `commit`, `panels`, `overlay`) and check
 it with View ▸ Show Performance HUD. `CommitObservationTests` and `ResponsivenessTests` assert which models a
 commit writes.

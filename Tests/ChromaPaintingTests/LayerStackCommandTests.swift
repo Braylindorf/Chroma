@@ -24,6 +24,53 @@ import Testing
         return group
     }
 
+    @Test func removingActiveLayerSelectsTheNearestRowInPanelOrder() throws {
+        for _ in 0..<12 {
+            let bottom = layer("Bottom"), middle = layer("Middle"), top = layer("Top")
+            let s = session([bottom, middle, top], active: bottom.id)
+            let original = s.history.current.id
+            s.selectLayer(middle.id, extend: true)
+            s.selectLayer(top.id, extend: true)
+            s.selectLayer(top.id, extend: true)
+            #expect(s.document.selectedLayerIDs == [bottom.id, middle.id])
+            #expect(s.document.activeLayerID == middle.id)
+            #expect(s.history.current.id == original)
+            let active = try #require(s.document.activeLayerID)
+            s.renameLayer(active, "Target")
+            #expect(s.document.layer(middle.id)?.name == "Target")
+            #expect(s.document.layer(bottom.id)?.name == "Bottom")
+        }
+    }
+
+    @Test func removingGroupMemberBreaksTiesUpwardAndPreservesOtherActiveRows() {
+        let bottom = layer("Bottom"), inner = layer("Inner"), outer = layer("Outer")
+        let folder = group("Folder", [inner])
+        let s = session([bottom, folder, outer], active: bottom.id)
+        s.selectLayer(outer.id, extend: true)
+        s.selectLayer(folder.id, extend: true)
+        s.selectLayer(inner.id, extend: true)
+        s.selectLayer(inner.id, extend: true)
+        // Folder and Bottom are each one row away. Folder is above Inner.
+        #expect(s.document.activeLayerID == folder.id)
+        s.selectLayer(bottom.id, extend: true)
+        #expect(s.document.activeLayerID == folder.id)
+        #expect(s.document.selectedLayerIDs == [folder.id, outer.id])
+        #expect(s.history.entries.count == 1)
+    }
+
+    @Test func removingVisibleActiveLayerKeepsASelectionInsideACollapsedGroup() {
+        let first = layer("First"), second = layer("Second"), top = layer("Top")
+        let folder = group("Folder", [first, second])
+        let s = session([folder, top], active: first.id)
+        s.selectLayer(second.id, extend: true)
+        s.selectLayer(top.id, extend: true)
+        s.setGroupDisclosure(folder.id, expanded: false)
+        s.selectLayer(top.id, extend: true)
+        #expect(s.document.activeLayerID == first.id)
+        #expect(s.document.selectedLayerIDs == [first.id, second.id])
+        #expect(s.history.entries.count == 1)
+    }
+
     @Test func adjustmentsUseTheFirstFreeNameAcrossTheStack() throws {
         let base = layer("Base"), named = layer("Invert 1")
         let s = session([group("Group", [named]), base], active: base.id)
