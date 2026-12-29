@@ -202,7 +202,8 @@ final class ProjectLibrary {
             // Everything inside goes along to the other project.
             let inside = Set(folders.filter { isFolder($0.id, inside: id) }.map(\.id))
             for j in folders.indices where inside.contains(folders[j].id) { folders[j].projectID = loc.projectID }
-            for j in files.indices where files[j].folderID.map(inside.contains) ?? false { files[j].projectID = loc.projectID }
+            let moving = files.indices.filter { files[$0].folderID.map(inside.contains) ?? false }
+            transfer(moving, to: loc.projectID)
         }
         folders[i].projectID = loc.projectID
         folders[i].parentID = loc.folderID
@@ -243,15 +244,8 @@ final class ProjectLibrary {
         if let folderID = loc.folderID, folder(folderID)?.projectID != loc.projectID { return false }
         let f = files[i]
         if f.projectID == loc.projectID && f.folderID == loc.folderID { return false }
-        // Moving into a project that already has this document keeps one reference.
-        if f.projectID != loc.projectID, let dup = files.firstIndex(where: { $0.projectID == loc.projectID && $0.path == f.path }) {
-            files[dup].folderID = loc.folderID
-            files.remove(at: i)
-            missing.remove(id)
-        } else {
-            files[i].projectID = loc.projectID
-            files[i].folderID = loc.folderID
-        }
+        files[i].folderID = loc.folderID
+        if f.projectID != loc.projectID { transfer([i], to: loc.projectID) }
         save()
         return true
     }
@@ -266,10 +260,51 @@ final class ProjectLibrary {
     /// Points a missing document at its new location (Locate…).
     func relocate(_ id: UUID, to url: URL) {
         guard let i = files.firstIndex(where: { $0.id == id }) else { return }
-        files[i].path = url.standardizedFileURL.path
-        files[i].bookmark = Self.bookmark(for: url)
-        missing.remove(id)
+        transfer([i], to: files[i].projectID, locating: url)
         save()
+    }
+
+    /// Keep the destination project's reference at the incoming folder. Index the project once for an
+    /// entire subtree, and defer removals until all indices have been used. Locate also refreshes the
+    /// surviving reference's bookmark, even if the selected path was already in the project.
+    private func transfer(_ indices: [Int], to projectID: UUID, locating url: URL? = nil) {
+        guard !indices.isEmpty else { return }
+        let locatedPath = url?.standardizedFileURL.path
+        let paths = Set(indices.map { locatedPath ?? files[$0].path })
+        var destinations: [String: Int] = [:]
+        var discarded = Set<Int>()
+        for (i, file) in files.enumerated() where file.projectID == projectID && paths.contains(file.path) {
+            // An older library can already list this path twice. Keep its first reference.
+            if destinations[file.path] == nil { destinations[file.path] = i }
+            else { discarded.insert(i) }
+        }
+        for i in indices {
+            let file = files[i]
+            let path = locatedPath ?? file.path
+            let target = destinations[path] ?? i
+            if target != i {
+                files[target].folderID = file.folderID
+                discarded.insert(i)
+            } else {
+                files[i].projectID = projectID
+                destinations[path] = i
+            }
+            if let url {
+                files[target].path = path
+                files[target].bookmark = Self.bookmark(for: url)
+                missing.remove(files[target].id)
+            }
+        }
+        if !discarded.isEmpty {
+            // Remove by position because another project can contain a row with the same stored ID.
+            var stillMissing = Set<UUID>()
+            files = files.enumerated().compactMap { i, file in
+                guard !discarded.contains(i) else { return nil }
+                if missing.contains(file.id) { stillMissing.insert(file.id) }
+                return file
+            }
+            if missing != stillMissing { missing = stillMissing }
+        }
     }
 
     // MARK: Finding documents
