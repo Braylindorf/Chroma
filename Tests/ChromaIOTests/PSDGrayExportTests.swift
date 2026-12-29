@@ -7,6 +7,24 @@ import Testing
 @testable import ChromaIO
 
 extension PSDDepthTests {
+    @Test func nativeSaveKeepsAssumedFloatGrayExportCurve() throws {
+        let input = try read(file(depth: 32, mode: 1, planes: [floats([0.25, 0.5])])).document
+        let pixels = try #require(input.activeLayer?.raster?.read(documentRect: input.bounds))
+        try withIOTestDirectory { directory in
+            let native = directory.appendingPathComponent("gray.chroma")
+            try DocumentIO.writeNative(input, to: native)
+            let reopened = try DocumentIO.read(from: native)
+            for document in [input, reopened] {
+                #expect(document.colorProfile.origin == .assumed)
+                let url = directory.appendingPathComponent("gray.png")
+                try DocumentIO.export(document: document, flattened: pixels, format: .png, options: .init(), to: url)
+                let bytes = try Data(contentsOf: url)
+                let profile = try #require(try RasterICC.read(bytes, container: .png))
+                #expect(profile == WorkingColorProfile.genericGray().bytes)
+            }
+        }
+    }
+
     @Test(arguments: [ToneCurve.identity, .gamma(1.8), .gamma(2.6)])
     func floatGrayExportMatchesCanvas(curve: ToneCurve) throws {
         let profile = try ICCWriter.gray(white: .d65, curve: curve, description: "Gray", copyright: "Chroma")
