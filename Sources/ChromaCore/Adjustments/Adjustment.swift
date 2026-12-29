@@ -76,7 +76,20 @@ public struct HueSaturationParams: Codable, Sendable, Equatable {
     public var hue: Float = 0           // −180…180
     public var saturation: Float = 0    // −100…100
     public var lightness: Float = 0     // −100…100
-    public var colorize = false
+    /// Switching modes recalls the other set of sliders. Older files with only one set start both from it.
+    public var colorize = false {
+        didSet {
+            guard colorize != oldValue else { return }
+            let previous = SIMD3(hue, saturation, lightness)
+            if let other = inactiveValues {
+                (hue, saturation, lightness) = (other.x, other.y, other.z)
+            }
+            inactiveValues = previous
+        }
+    }
+    package var inactiveValues: SIMD3<Float>?
+    /// The optional 36-byte extension following the six hue ranges in a PSD.
+    package var psdRangeData: [UInt8]?
     private var rangeEdits: [HueSaturationRange: HueSaturationRangeEdit]?
     public init() {}
 
@@ -84,7 +97,7 @@ public struct HueSaturationParams: Codable, Sendable, Equatable {
     public var usesEarlierFormula = false
 
     private enum CodingKeys: String, CodingKey {
-        case hue, saturation, lightness, colorize, earlierFormula
+        case hue, saturation, lightness, colorize, inactiveValues, psdRangeData, earlierFormula
         case rangeEdits = "ranges"
     }
 
@@ -94,6 +107,11 @@ public struct HueSaturationParams: Codable, Sendable, Equatable {
         saturation = try values.decode(Float.self, forKey: .saturation)
         lightness = try values.decode(Float.self, forKey: .lightness)
         colorize = try values.decode(Bool.self, forKey: .colorize)
+        inactiveValues = try values.decodeIfPresent(SIMD3<Float>.self, forKey: .inactiveValues)
+        psdRangeData = try values.decodeIfPresent([UInt8].self, forKey: .psdRangeData)
+        if let psdRangeData, psdRangeData.count != 36 {
+            throw DecodingError.dataCorruptedError(forKey: .psdRangeData, in: values, debugDescription: "Invalid Hue/Saturation extension")
+        }
         // A file can already declare the current Master and range formulas but still use luma for Colorize.
         usesEarlierFormula = try values.decodeIfPresent(Bool.self, forKey: .earlierFormula) ?? colorize
         if let edits = try values.decodeIfPresent([HueSaturationRange: HueSaturationRangeEdit].self, forKey: .rangeEdits) {
@@ -107,6 +125,8 @@ public struct HueSaturationParams: Codable, Sendable, Equatable {
         try values.encode(saturation, forKey: .saturation)
         try values.encode(lightness, forKey: .lightness)
         try values.encode(colorize, forKey: .colorize)
+        try values.encodeIfPresent(inactiveValues, forKey: .inactiveValues)
+        try values.encodeIfPresent(psdRangeData, forKey: .psdRangeData)
         try values.encodeIfPresent(rangeEdits, forKey: .rangeEdits)
         if colorize || usesEarlierFormula { try values.encode(usesEarlierFormula, forKey: .earlierFormula) }
     }

@@ -324,7 +324,9 @@ import Testing
             for step: UInt16 in [0, 30, 60, 90] { hue.appendBE((start + step) % 360) }
             hue.append(Data(count: 6))
         }
-        try check(.hueSaturation(.init()), [("hue2", hue)])
+        var master = HueSaturationParams()
+        master.inactiveValues = SIMD3(0, 25, 0)
+        try check(.hueSaturation(master), [("hue2", hue)])
         var filter = PhotoFilterParams()
         filter.color = .white
         try check(.photoFilter(filter), [("phfl", Data([0, 2, 0, 0, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 25, 1]))])

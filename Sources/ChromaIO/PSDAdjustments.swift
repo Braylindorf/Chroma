@@ -104,7 +104,9 @@ enum PSDAdjustments {
             try data.skip(1)
             let colorize = try triple(&data)
             let master = try triple(&data)
-            (p.hue, p.saturation, p.lightness) = p.colorize ? (colorize.x, colorize.y, colorize.z) : (master.x, master.y, master.z)
+            let active = p.colorize ? colorize : master
+            (p.hue, p.saturation, p.lightness) = (active.x, active.y, active.z)
+            p.inactiveValues = p.colorize ? master : colorize
             for range in HueSaturationRange.allCases {
                 var edit = HueSaturationRangeEdit(range)
                 let defaultStart = edit.boundaries.x
@@ -120,6 +122,9 @@ enum PSDAdjustments {
                       (-100...100).contains(edit.saturation), (-100...100).contains(edit.lightness) else { return nil }
                 p[range] = edit
             }
+            // Some files carry another 36 bytes after the six editable ranges.
+            if data.remaining == 36 { p.psdRangeData = Array(try data.bytes(36)) }
+            else if try !readPadding(&data) { onLoss() }
             adjustment = .hueSaturation(p)
         case "blnc":
             var p = ColorBalanceParams()
@@ -289,15 +294,18 @@ enum PSDAdjustments {
             body.appendBE(UInt16(2))
             body.append(p.colorize ? 1 : 0)
             body.append(0)
-            let values = [p.hue, p.saturation, p.lightness].map(integer)
-            for value in (p.colorize ? values : [0, 25, 0]) + (p.colorize ? [0, 0, 0] : values) {
-                body.appendBE(value)
+            let active = SIMD3(p.hue, p.saturation, p.lightness)
+            let colorize = p.colorize ? active : p.inactiveValues ?? SIMD3(0, 25, 0)
+            let master = p.colorize ? p.inactiveValues ?? .zero : active
+            for values in [colorize, master] {
+                for i in values.indices { body.appendBE(integer(values[i])) }
             }
             for range in HueSaturationRange.allCases {
                 let edit = p[range]
                 for i in edit.boundaries.indices { body.appendBE(integer(edit.boundaries[i])) }
                 for value in [edit.hue, edit.saturation, edit.lightness] { body.appendBE(integer(value)) }
             }
+            if let rangeData = p.psdRangeData { body.append(contentsOf: rangeData) }
         case .colorBalance(let p):
             key = "blnc"
             for v in [p.shadows, p.midtones, p.highlights] {

@@ -759,6 +759,8 @@ private struct StoredLayer: Codable {
     let blendsClippedLayersAsGroup: Bool?
     let blendsInteriorEffectsAsGroup: Bool?
     let locks: LayerLocks
+    let psdLockAll: UInt32?
+    let psdReferencePoint: SIMD2<Double>?
     let mask: StoredMask?
     let vectorMask: VectorMask?
     let effectShapeMask: VectorMask?
@@ -782,6 +784,8 @@ private struct StoredLayer: Codable {
         blendsClippedLayersAsGroup = layer.blendsClippedLayersAsGroup ? nil : false
         blendsInteriorEffectsAsGroup = layer.blendsInteriorEffectsAsGroup ? true : nil
         locks = layer.locks
+        psdLockAll = layer.psdLockAll
+        psdReferencePoint = layer.psdReferencePoint
         mask = try layer.mask.map { try StoredMask($0, write: write) }
         vectorMask = layer.vectorMask
         effectShapeMask = layer.effectShapeMask
@@ -845,6 +849,8 @@ private struct StoredLayer: Codable {
             layer.blendsInteriorEffectsAsGroup = blendsInteriorEffectsAsGroup ?? false
         }
         layer.locks = locks
+        if locks == .all, let psdLockAll, psdLockAll & 0x8000_0000 != 0 { layer.psdLockAll = psdLockAll }
+        layer.psdReferencePoint = psdReferencePoint
         if mask?.density != nil || mask?.feather != nil
             || (vectorMask?.adjustments ?? .standard) != .standard
             || (effectShapeMask?.adjustments ?? .standard) != .standard {

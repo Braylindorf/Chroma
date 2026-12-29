@@ -344,7 +344,7 @@ enum PSDWriter {
             var layer = original
             let patternDescriptor: Data?
             if case .patternFill(let fill) = layer.content {
-                patternDescriptor = try patterns.descriptor(fill, layout: layout)
+                patternDescriptor = try patterns.descriptor(fill, layout: layout, reference: layer.psdReferencePoint)
             } else {
                 patternDescriptor = nil
             }
@@ -362,7 +362,7 @@ enum PSDWriter {
             if let mask = layer.mask, (try? PSDStructure.checkMask(mask.size, depth: layout.depth)) == nil {
                 throw IOError.writeFailed("The layer mask of “\(layer.name)” is too large.") // For a Chroma document too.
             }
-            let stylePattern = try layer.style?.patternOverlay.flatMap { try patterns.overlay($0, layout: layout) }
+            let stylePattern = try layer.style?.patternOverlay.flatMap { try patterns.overlay($0, layout: layout, reference: layer.psdReferencePoint) }
             let blocks: [(String, Data)]
             if case .adjustment(let adjustment) = layer.content {
                 blocks = try PSDAdjustments.write(adjustment, mode: layout.mode)
@@ -475,7 +475,7 @@ enum PSDWriter {
             let rect = mask.map { IntRect(origin: $0.origin, size: $0.size) } ?? .zero
             let outside = mask.map { $0.psdInverted ? 255 - $0.defaultValue : $0.defaultValue } ?? 255
             let flags: UInt8 = if let mask {
-                (mask.isLinked ? 1 : 0) | (mask.isEnabled ? 0 : 2) | (mask.psdInverted ? 4 : 0)
+                (mask.isLinked ? 0 : 1) | (mask.isEnabled ? 0 : 2) | (mask.psdInverted ? 4 : 0)
             } else { 8 } // Metadata for a vector clip without a user-mask channel.
             try PSDStructure.appendRect(rect, to: &maskData)
             maskData.append(outside)
@@ -501,6 +501,12 @@ enum PSDWriter {
             data.appendBE(number)
             try PSDStructure.appendTaggedBlock("lyid", data, to: &extra)
         }
+        if let point = layer.psdReferencePoint {
+            var data = Data()
+            data.appendBE(point.x.bitPattern)
+            data.appendBE(point.y.bitPattern)
+            try PSDStructure.appendTaggedBlock("fxrp", data, to: &extra)
+        }
         if layer.mask?.featherCanvas != nil {
             try PSDStructure.appendTaggedBlock("shmd", PSDMaskParameters.edgeMetadata, to: &extra)
         }
@@ -516,7 +522,7 @@ enum PSDWriter {
         if layer.blendsInteriorEffectsAsGroup { try PSDStructure.appendTaggedBlock("infx", Data([1, 0, 0, 0]), to: &extra) }
         if !layer.locks.isEmpty {
             var locks = Data()
-            locks.appendBE(UInt32(truncatingIfNeeded: layer.locks.rawValue))
+            locks.appendBE(layer.psdLockAll ?? UInt32(truncatingIfNeeded: layer.locks.rawValue))
             try PSDStructure.appendTaggedBlock("lspf", locks, to: &extra)
         }
         if divider != 0 {
@@ -586,13 +592,7 @@ enum PSDWriter {
         altitudeResource.appendBE(Int32(altitude.rounded()))
         try resource(1049, bytes: altitudeResource, to: &resources)
         // Without it, the reader takes a file that starts with these three for one to open with `Layer.keepEarlierLook`.
-        var version = Data()
-        version.appendBE(UInt32(1))
-        version.append(1) // The merged image is always written.
-        version.appendUnicode("Chroma") // The writer.
-        version.appendUnicode("Chroma") // The reader.
-        version.appendBE(UInt32(1)) // The version of the file.
-        try resource(1057, bytes: version, to: &resources)
+        try resource(1057, bytes: PSDStructure.versionInfo(fileVersion: 2), to: &resources)
         if document.pixelAspectRatio.isValid && !document.pixelAspectRatio.isSquare {
             var pixelAspect = Data()
             pixelAspect.appendBE(UInt32(2))

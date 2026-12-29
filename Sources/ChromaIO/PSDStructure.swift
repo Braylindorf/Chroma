@@ -29,6 +29,17 @@ extension DocumentIO {
 enum PSDStructure {
     static let maximumGroupDepth = LayerTreeStack.maximumDepth
 
+    /// Version Info resource 1057. Chroma file version 1 used a set bit for a linked mask.
+    static func versionInfo(fileVersion: UInt32) -> Data {
+        var version = Data()
+        version.appendBE(UInt32(1))
+        version.append(1) // The merged image is always written.
+        version.appendUnicode("Chroma") // The writer.
+        version.appendUnicode("Chroma") // The reader.
+        version.appendBE(fileVersion)
+        return version
+    }
+
     static let keys = [
         "pass", "norm", "diss", "dark", "mul ", "idiv", "lbrn", "dkCl",
         "lite", "scrn", "div ", "lddg", "lgCl", "over", "sLit", "hLit", "vLit",
