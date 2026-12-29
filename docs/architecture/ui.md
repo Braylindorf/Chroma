@@ -626,8 +626,10 @@ the old ones, and version a key (`.v2`) when its shape changes.
 | Performance HUD | `chroma.showPerformanceHUD` | `Canvas/PerformanceHUD.swift` |
 
 Projects keep files as bookmarks plus a last known path, so a renamed or moved document still opens and a
-missing one can be located again. Removing anything from a project or from Recent never touches the file on
-disk. The store path includes the bundle ID, so the probe and benchmark copies of the app keep their own.
+missing one can be located again. Add, Move To, drops and Locate keep one reference per standardized path in
+each project. If the path is already there, its existing reference moves to the requested folder, including
+the original subfolder of a moved tree. Removing anything from a project or from Recent never touches the
+file on disk. The store path includes the bundle ID, so the probe and benchmark copies of the app keep their own.
 Guide positions belong to the `Document`, guide appearance is an app preference, and
 `EditorSession.showGuides` controls visibility per window.
 

@@ -308,6 +308,88 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: doc.path))   // never touches the file on disk
     }
 
+    @Test func movingAFolderMergesDocumentsAtTheirNestedDestinations() throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let lib = library()
+        let a = ProjectLocation(projectID: lib.createProject(named: "A").id)
+        let b = ProjectLocation(projectID: lib.createProject(named: "B").id)
+        let c = ProjectLocation(projectID: lib.createProject(named: "C").id)
+        let outer = try #require(lib.createFolder(named: "Outer", in: a))
+        let parent = ProjectLocation(projectID: a.projectID, folderID: outer.id)
+        let inner = try #require(lib.createFolder(named: "Inner", in: parent))
+        let doc = try makeFile("cover.chroma")
+        let absent = dir.appendingPathComponent("missing.psd")
+        let source = lib.add([doc, absent], to: ProjectLocation(projectID: a.projectID, folderID: inner.id))
+        let existing = lib.add([doc, absent], to: b)
+        let independent = try #require(lib.add([doc], to: c).first)
+
+        #expect(lib.accept([.folder(outer.id)], at: b))
+        let nested = ProjectLocation(projectID: b.projectID, folderID: inner.id)
+        #expect(lib.fileCount(project: a.projectID) == 0)
+        #expect(lib.fileCount(project: b.projectID) == 2)
+        #expect(lib.files(in: b).isEmpty)
+        #expect(lib.files(in: nested).map(\.id) == existing.map(\.id))
+        let missing = try #require(existing.first { $0.name == "missing" })
+        #expect(lib.missing == [missing.id])
+        #expect(source.allSatisfy { lib.file($0.id) == nil })
+
+        let reloaded = library()
+        #expect(reloaded.fileCount(project: b.projectID) == 2)
+        #expect(reloaded.files(in: nested).map(\.id) == existing.map(\.id))
+        #expect(reloaded.files(in: c).map(\.id) == [independent.id])
+        let archive = try #require(reloaded.createFolder(named: "Archive", in: b))
+        #expect(reloaded.moveFolder(outer.id, to: ProjectLocation(projectID: b.projectID, folderID: archive.id)))
+        #expect(reloaded.ancestry(of: inner.id).map(\.id) == [archive.id, outer.id, inner.id])
+        #expect(reloaded.files(in: nested).map(\.id) == existing.map(\.id))
+
+        // Moving the file alone uses the same rule, even when the destination row comes first.
+        #expect(reloaded.moveFile(independent.id, to: b))
+        #expect(reloaded.files(in: c).isEmpty)
+        #expect(reloaded.files(in: b).first?.id == existing.first?.id)
+        #expect(reloaded.fileCount(project: b.projectID) == 2)
+        #expect(try Data(contentsOf: doc) == Data("x".utf8))
+    }
+
+    @Test func movingIntoAnOlderLibraryMergesOnlyTheMatchingRows() throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = ProjectFile(projectID: UUID(), path: "/cover.psd")
+        let first = ProjectFile(projectID: UUID(), path: source.path)
+        let duplicate = ProjectFile(projectID: first.projectID, path: source.path)
+        let unrelated = ProjectFile(id: source.id, projectID: UUID(), path: "/other.psd")
+        let lib = try library(with: [source, first, duplicate, unrelated])
+        #expect(lib.moveFile(source.id, to: ProjectLocation(projectID: first.projectID)))
+        let reloaded = library()
+        #expect(reloaded.files.map(\.id) == [first.id, unrelated.id])
+        #expect(reloaded.file(unrelated.id)?.path == unrelated.path)
+    }
+
+    @Test(arguments: [false, true])
+    func locateMergesAnExistingDocumentIntoTheMissingFilesFolder(wasMissing: Bool) throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let lib = library()
+        let root = ProjectLocation(projectID: lib.createProject().id)
+        let folder = try #require(lib.createFolder(in: root))
+        let here = ProjectLocation(projectID: root.projectID, folderID: folder.id)
+        let lost = try #require(lib.add([dir.appendingPathComponent("lost.psd")], to: here).first)
+        let replacement = dir.appendingPathComponent("replacement.psd")
+        if !wasMissing { _ = try makeFile("replacement.psd") }
+        let existing = try #require(lib.add([replacement], to: root).first)
+        #expect(lib.missing.contains(lost.id))
+        #expect(lib.missing.contains(existing.id) == wasMissing)
+
+        if wasMissing { _ = try makeFile("replacement.psd") }
+        lib.relocate(lost.id, to: replacement)
+        #expect(lib.missing.isEmpty)
+        #expect(lib.files(in: root).isEmpty)
+        #expect(lib.files(in: here).map(\.id) == [existing.id])
+        let reloaded = library()
+        #expect(reloaded.fileCount(project: root.projectID) == 1)
+        #expect(reloaded.files(in: here).map(\.path) == [replacement.standardizedFileURL.path])
+        #expect(reloaded.file(existing.id)?.bookmark != nil)
+        #expect(reloaded.resolve(existing.id)?.standardizedFileURL.path == replacement.standardizedFileURL.path)
+        #expect(try Data(contentsOf: replacement) == Data("x".utf8))
+    }
+
     @Test func movedDocumentsResolveAndMissingOnesAreFlagged() async throws {
         let lib = library()
         let p = lib.createProject(named: "P")
