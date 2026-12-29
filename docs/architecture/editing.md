@@ -880,6 +880,9 @@ affect Copy Merged, while the active-layer commands use the raw plates and the p
 Position locks permit these edits because the source raster does not move. The native clipboard does
 not target layer masks. See [Paste, Place and clipboard precision](files.md#paste-place-and-clipboard-precision).
 
+At zero opacity, Fill and Stroke record no paint or history step. This keeps the saved state and Redo
+intact. Solid Fill, including native CMYK Fill, and Stroke settle pending tool edits first.
+
 With a layer mask selected, Fill, Fill with Pattern and Stroke convert paint colors to coverage using
 the brush's luma calculation. The edits respect pixel locks, visibility, selection or stroke coverage,
 opacity and blend mode. The Preserve Transparency control applies to pixels. Clear and the canvas Delete
@@ -1039,8 +1042,13 @@ enabled masks. Select Pixels loads the layer’s own alpha, independent of its m
 whole-layer edits. Canvas-coordinate edits
 such as Image Size and Crop remap both linked and unlinked masks, just as for pixel masks.
 Affine transforms update placement. Perspective transforms retain the original Bézier controls
-and their projective mapping. A group’s vector mask can transfer to its sole child on ungrouping
-when that child has no vector mask. Other masked groups require the group to retain its clip.
+and their projective mapping.
+
+Ungroup Layers can move a group’s vector mask to its sole child if the child has no vector mask.
+For a pixel mask, `Availability.ungroup(for:)` also requires an empty layer mask slot and checks that
+masking the child preserves the group’s appearance. For example, a shadow could change shape if
+the mask moved from the finished group to the layer casting it. In that case the group stays intact.
+Eligible masks move together in document coordinates, with their stored samples and adjustments.
 
 `EditorSession+Paths.swift` owns path commands and resolves pending edits before reading the document.
 Path contours without an operation continue the preceding component. The first contour sets the component's
