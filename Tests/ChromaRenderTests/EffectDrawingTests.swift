@@ -413,6 +413,31 @@ func updatedDrawingRefreshesTheCanvas(backend: String) throws {
     }
 }
 
+@Test func trimKeepsCachedShapeEffectsBeyondPaintedTiles() throws {
+    let size = IntSize(width: 1024, height: 40)
+    // The cached gradient fades out several tiles before the outline. The stroke reaches into the next tile.
+    var layer = Layer.pixels("Shape", buffer: PixelBuffer(width: 12, height: 22, fill: .white), at: IntPoint(x: 4, y: 3))
+    let rect = Subpath(anchors: [CGPoint(x: 4, y: 3), CGPoint(x: 768, y: 3), CGPoint(x: 768, y: 25), CGPoint(x: 4, y: 25)]
+        .map { PathAnchor($0) }, isClosed: true)
+    let shape = try #require(VectorMask(path: VectorPath(name: "Shape", subpaths: [rect])))
+    layer.effectShapeMask = shape
+    var stroke = StrokeEffect()
+    (stroke.position, stroke.size, stroke.color) = (.outside, 3, RGBA(r: 0, g: 1, b: 0))
+    layer.style = LayerStyle()
+    layer.style?.stroke = stroke
+    var document = Document(size: size, layers: [layer])
+    let compositor = Compositor()
+    expectPixel(compositor.flatten(document).pixel(769, 14), SIMD4(0, 1, 0, 1), tolerance: 0.01)
+    let bounds = try #require(try compositor.trimBounds(document, transparent: true))
+    #expect(bounds.contains(IntPoint(x: 769, y: 14)))
+    #expect(bounds.maxX < size.width)
+
+    // Reduced density lets an overlay through even outside the outline.
+    document.layers[0].effectShapeMask?.adjustments = MaskAdjustments(density: 0.5)
+    document.layers[0].style?.colorOverlay = ColorOverlayEffect()
+    #expect(try compositor.trimBounds(document, transparent: true) == document.bounds)
+}
+
 /// Cached PSD shapes with a transparent gradient keep their vector outline in `effectShapeMask` so
 /// strokes follow the shape rather than fading paint, without cutting antialiased edges twice.
 @Test func effectShapeMaskShapesStrokeWithoutClippingCachedEdgeTwice() throws {

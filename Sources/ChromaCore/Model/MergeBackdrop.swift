@@ -62,10 +62,10 @@ extension Document {
         return result
     }
 
-    /// Whether the list has anything but hidden layers, layers at 0% opacity, pixel layers without pixels, and groups of those.
+    /// An empty pixel layer can still provide a backdrop when its masks give the effects a shape.
     private static func mayShow(_ list: ArraySlice<Layer>) -> Bool {
         contains(in: list) { layer in
-            if !layer.transparencyShapesLayer && layer.style?.drawsEffects == true { return true }
+            if layer.masksShapeEffects && layer.style?.drawsEffects == true { return true }
             return switch layer.content {
             case .group(let group): group.artboard.map { $0.background.color.a > 0 } ?? false
             case .pixels(let raster): !raster.surface.tiles.isEmpty
