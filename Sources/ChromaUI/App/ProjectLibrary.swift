@@ -323,13 +323,18 @@ final class ProjectLibrary {
 
     /// Checks every document of a project off the main thread (bookmarks can touch the disk), then updates
     /// paths and the missing set.
-    func refresh(project id: UUID, locate: @escaping @Sendable (String, Data?) -> Lookup = ProjectLibrary.locate) async {
+    func refresh(project id: UUID, locate: @escaping @Sendable (String, Data?) async -> Lookup = ProjectLibrary.locate) async {
         let work = files.filter { $0.projectID == id }.map { ($0.id, $0.path, $0.bookmark) }
         guard !work.isEmpty else { return }
         let token = UUID()
         for (fileID, _, _) in work { pendingLookups[fileID] = token }
         let results = await Task.detached(priority: .utility) {
-            work.map { ($0.0, locate($0.1, $0.2)) }
+            var results: [(UUID, Lookup)] = []
+            results.reserveCapacity(work.count)
+            for (fileID, path, bookmark) in work {
+                results.append((fileID, await locate(path, bookmark)))
+            }
+            return results
         }.value
         apply(results.filter { pendingLookups[$0.0] == token })
     }

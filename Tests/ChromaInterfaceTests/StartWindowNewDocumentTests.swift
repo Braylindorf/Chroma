@@ -431,24 +431,27 @@ import Testing
         let replacement = try makeFile("located.png")
         let file = try #require(lib.add([original], to: root).first)
         let initialPath = file.path, initialBookmark = file.bookmark
-        let gate = DispatchSemaphore(value: 0), ready = AsyncStream<Void>.makeStream()
+        // Suspend the lookup without occupying the worker that a newer refresh may need.
+        let ready = AsyncStream<Void>.makeStream(), resume = AsyncStream<Void>.makeStream()
         let first = Task {
+            defer { ready.continuation.finish() }
             await lib.refresh(project: root.projectID) { path, bookmark in
                 #expect(path == initialPath && bookmark == initialBookmark)
                 ready.continuation.yield(())
-                if gate.wait(timeout: .now() + 15) == .timedOut { Issue.record("The project lookup timed out") }
+                var gate = resume.stream.makeAsyncIterator()
+                _ = await gate.next()
                 return staleFound ? .found(path: "/older.png", refreshedBookmark: Data([1])) : .missing
             }
         }
         var started = ready.stream.makeAsyncIterator()
-        _ = await started.next()
+        try #require(await started.next() != nil)
         if useLocate {
             lib.relocate(file.id, to: replacement)
         } else {
             await lib.refresh(project: root.projectID)
         }
         let current = lib.file(file.id)
-        gate.signal()
+        resume.continuation.finish()
         await first.value
         #expect(!lib.missing.contains(file.id))
         #expect(current?.path == (useLocate ? replacement : original).standardizedFileURL.path)
