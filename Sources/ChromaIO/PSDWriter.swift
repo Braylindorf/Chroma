@@ -209,7 +209,7 @@ enum PSDWriter {
                               composite: (PSDColorLayout, Bool, Bool) throws -> (Bool, (FileHandle) throws -> Void)) throws {
         let size = document.size
         let large = url.pathExtension.lowercased() == "psb"
-        if !large, max(size.width, size.height) > 30_000 { throw PSDSizeLimit.dimensions }
+        if !large, PSDSizeLimit.requiresPSB(size) { throw PSDSizeLimit.dimensions }
         let lengthBytes = large ? 8 : 4
         guard document.colorMode.supportedDepths.contains(document.bitDepth) else {
             throw IOError.writeFailed("invalid channel depth for \(document.colorMode.displayName)")
@@ -569,10 +569,11 @@ enum PSDWriter {
                                       xmpPacket: Data?) throws -> Data {
         var resources = Data()
         var dpi = Data()
-        for _ in 0..<2 {
-            dpi.appendBE(layout.fixedResolution)
-            dpi.appendBE(UInt16(1)) // Pixels per inch.
-            dpi.appendBE(UInt16(1)) // Inches.
+        let standard = PrintResolution.Axis(layout.fixedResolution)
+        for axis in [document.printResolution?.horizontal ?? standard, document.printResolution?.vertical ?? standard] {
+            dpi.appendBE(axis.fixedPPI)
+            dpi.appendBE(axis.densityUnit)
+            dpi.appendBE(axis.lengthUnit)
         }
         try resource(0x03ED, bytes: dpi, to: &resources)
         let light = document.globalLight
@@ -600,7 +601,10 @@ enum PSDWriter {
         }
         // The PSD Lab channel encoding defines D50 Lab directly.
         if let profile = document.cmykProfile {
-            try resource(0x040F, bytes: profile.bytes, to: &resources)
+            if !ExportFormat.keepsUntaggedPSD(document) {
+                try resource(1039, bytes: profile.bytes, to: &resources)
+            }
+            if profile.intentionallyUntagged { try resource(1041, bytes: Data([1]), to: &resources) }
         } else if layout.mode == .rgb || document.usesGrayProfile {
             if document.usesGrayProfile { try document.colorProfile.requireGray(.export, depth: document.bitDepth) }
             else { try document.colorProfile.requireRGB(.export, depth: document.bitDepth) }

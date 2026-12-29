@@ -176,6 +176,7 @@ struct DocumentProfileFacts: Equatable {
         case .cmyk:
             if let p = doc.cmykProfile {
                 digest = Self.hex(p.digest)
+                untagged = p.intentionallyUntagged
                 name = digest.flatMap(familiarName) ?? p.name
                 origin = switch p.origin { case .embedded: .embedded; case .assigned: .assigned; case .assumed: .assumed }
             }

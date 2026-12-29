@@ -341,6 +341,30 @@ import Testing
 
     // MARK: Color Settings
 
+    @Test func untaggedInksKeepTheirPolicyWithACustomWorkingSpace() async throws {
+        let library = await library("untagged-inks")
+        let file = try ProfileFixtures.cmykFile(description: "Coated FOGRA39 (ISO 12647-2:2004)")
+        try #require(await library.locate("press.fogra39", at: file)?.isAvailable == true)
+        library.settings.setProfileID("press.fogra39", for: .cmyk)
+        let app = app(library)
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".psd")
+        defer { try? FileManager.default.removeItem(at: url) }
+        // One CMYK pixel with resource 1041 and no ICC.
+        var bytes = Data("8BPS".utf8) + Data([0, 1]) + Data(count: 6)
+        bytes += [0, 4, 0, 0, 0, 1, 0, 0, 0, 1, 0, 8, 0, 4, 0, 0, 0, 0, 0, 0, 0, 14]
+        bytes += Data("8BIM".utf8) + Data([4, 17, 0, 0, 0, 0, 0, 1, 1, 0])
+        bytes += [0, 0, 0, 0, 0, 0, 1, 2, 3, 4]
+        try bytes.write(to: url)
+        let doc = app.assumedProfiles.applied(to: try DocumentIO.read(from: url))
+        #expect(doc.cmykProfile?.bytes == (try Data(contentsOf: file)))
+        #expect(DocumentProfileFacts(doc).untagged)
+        #expect(ExportFormat.psb.fixedProfileSetting(for: doc) == false)
+        let session = EditorSession(document: doc, name: "Ink", app: app)
+        session.assignInkProfile(try CMYKProfile(bytes: CMYKProfile.generic().bytes, origin: .assigned))
+        #expect(!DocumentProfileFacts(session.document).untagged)
+        #expect(ExportFormat.psb.fixedProfileSetting(for: session.document) == true)
+    }
+
     @Test func colorSettingsPersistAndRememberLocatedFiles() async throws {
         let defaults = TestDefaults.make("settings")
         let settings = ColorSettings(defaults: defaults)

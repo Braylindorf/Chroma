@@ -17,6 +17,26 @@ import Testing
 
     // MARK: Size and placement
 
+    @Test func actualSizeUsesBothPSDResolutions() throws {
+        let size = IntSize(width: 300, height: 300)
+        let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".psd")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try DocumentIO.writePSD(Self.solid(size, resolution: 300), flattened: PixelBuffer(size: size), to: url)
+        var data = try Data(contentsOf: url)
+        // ResolutionInfo starts with horizontal and vertical 16.16 ppi, each followed by display units.
+        let axis = Data([1, 44, 0, 0, 0, 1, 0, 1])
+        let record = try #require(data.range(of: axis + axis))
+        data.replaceSubrange((record.lowerBound + 8)..<record.upperBound, with: [0, 150, 0, 0, 0, 1, 0, 1])
+        try data.write(to: url)
+        let document = try DocumentIO.read(from: url)
+        #expect(PrintLayout.actualSize(of: document) == CGSize(width: 72, height: 144))
+        let session = Self.session(document)
+        session.printOptions = PrintOptions(scale: .actual)
+        let print = try Self.print(session)
+        Self.expect(print.inked(1), near: CGRect(x: (print.sheet.width - 72) / 2, y: (print.sheet.height - 144) / 2,
+                                                 width: 72, height: 144))
+    }
+
     @Test(arguments: [false, true], [IntSize(width: 400, height: 200), IntSize(width: 150, height: 450)])
     func scaleToFitFillsThePrintableAreaAndIsCentered(landscape: Bool, size: IntSize) throws {
         let s = Self.session(Self.solid(size, resolution: 300))

@@ -7,6 +7,31 @@ import SwiftUI
 import Testing
 
 @MainActor @Suite(.serialized) struct PSBPanelTests {
+    @Test(arguments: [29_999, 30_000, 30_001], [false, true])
+    func showsRequiredContainerBeforeSaving(length: Int, tall: Bool) throws {
+        _ = NSApplication.shared
+        let size = IntSize(width: tall ? 2 : length, height: tall ? length : 2)
+        let document = Document(size: size, background: nil)
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Poster.psd.psd"
+        panel.message = "Save a copy."
+        let picker = FormatPicker(panel: panel, selected: .psd, document: document)
+        let popup = try #require(picker.view.subviews.compactMap { $0 as? NSPopUpButton }.first)
+        let expected: SaveFormat = length > 30_000 ? .psb : .psd
+        #expect(picker.selected == expected)
+        #expect(panel.allowedContentTypes == [expected.type])
+        #expect(panel.nameFieldStringValue == "Poster.psd." + expected.rawValue)
+        #expect(popup.item(withTitle: SaveFormat.psd.title)?.isEnabled == (expected == .psd))
+        #expect(popup.item(withTitle: SaveFormat.chroma.title)?.isEnabled == true)
+        #expect(panel.message.contains("Save a copy."))
+        #expect(panel.message.contains("30,000") == (expected == .psb))
+        popup.selectItem(withTitle: SaveFormat.chroma.title)
+        #expect(popup.sendAction(popup.action, to: popup.target))
+        #expect(picker.selected == .chroma)
+        #expect(panel.nameFieldStringValue == "Poster.psd.chroma")
+        #expect(panel.allowedContentTypes == [SaveFormat.chroma.type])
+    }
+
     @Test(arguments: [125, 126], [SaveFormat.chroma, .psd, .psb])
     func saveAsOffersOnlyWritableGroupDepths(depth: Int, initial: SaveFormat) throws {
         _ = NSApplication.shared

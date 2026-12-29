@@ -5,6 +5,21 @@ import Testing
 @testable import ChromaIO
 
 @Suite struct PSDContainerTests {
+    @Test(arguments: [29_999, 30_000, 30_001], [false, true])
+    func containerBoundary(length: Int, tall: Bool) throws {
+        try withIOTestDirectory { directory in
+            let size = IntSize(width: tall ? 2 : length, height: tall ? length : 2)
+            let format: ExportFormat = length > 30_000 ? .psb : .psd
+            #expect((ExportFormat.psd.unavailableReason(in: .rgb, size: size) != nil) == (format == .psb))
+            #expect(ExportFormat.psb.unavailableReason(in: .rgb, size: size) == nil)
+            let url = directory.appending(path: "Poster." + format.fileExtension)
+            try DocumentIO.writePSD(Document(size: size), flattened: PixelBuffer(width: size.width, height: size.height, fill: .white), to: url)
+            #expect(try Data(contentsOf: url)[5] == (format == .psb ? 2 : 1))
+            let read = try DocumentIO.readForEditing(from: url, labProfile: { _ in .sRGB }, labConversion: .init())
+            #expect(read.document.size == size && read.canSaveInPlace)
+        }
+    }
+
     @Test(arguments: [8, 16, 32])
     func oversizedRGBLayerStopsReadingRows(depth: Int) throws {
         try withIOTestDirectory { directory in

@@ -5,6 +5,73 @@ import Testing
 @testable import ChromaIO
 
 @Suite struct PSDAnnotationTests {
+    @Test(arguments: ["psd", "psb"])
+    func preservesPrintResolutionUntilEdited(ext: String) throws {
+        try withIOTestDirectory { directory in
+            let url = directory.appending(path: "Print.\(ext)")
+            let native = directory.appending(path: "Print.chroma")
+            func writeResolution(_ document: Document) throws -> Data {
+                try DocumentIO.writePSD(document, flattened: PixelBuffer(size: document.size), to: url)
+                var record = try #require(resources(at: url)[1005]?.bytes)
+                return Data(try record.bytes(record.remaining))
+            }
+            for vertical in [UInt32(150 << 16) + 1, 300 << 16, 0] {
+                let source = binary(UInt32(300 << 16)) + binary(UInt16(1), 2)
+                    + binary(vertical) + binary(UInt16(2), 5)
+                let doc = try readPSD(resources: irb(1005, source))
+                #expect(doc.resolution == 300)
+                #expect(try writeResolution(doc) == source)
+                try DocumentIO.writeNative(doc, to: native)
+                var reopened = try DocumentIO.read(from: native)
+                #expect(try writeResolution(reopened) == source)
+                reopened.resolution = 120
+                let axis = binary(UInt32(120 << 16)) + binary(UInt16(1), 1)
+                #expect(try writeResolution(reopened) == axis + axis)
+            }
+        }
+    }
+
+    @Test(arguments: [UInt16(8), 16], [false, true])
+    func preservesCMYKProfilePolicy(depth: UInt16, tagged: Bool) throws {
+        try withIOTestDirectory { directory in
+            let url = directory.appending(path: "Plates.psd")
+            let native = directory.appending(path: "Plates.chroma")
+            let profile = try CMYKProfile.generic()
+            for untagged in [true, false] {
+                var file = Data("8BPS".utf8) + binary(UInt16(1)) + Data(count: 6)
+                file.append(binary(UInt16(4)) + binary(UInt32(1), 1) + binary(depth, 4))
+                file.appendBE(UInt32(0))
+                var fields = tagged ? irb(1039, profile.bytes) : Data()
+                if untagged { fields.append(irb(1041, Data([1]))) }
+                try file.appendSized(fields)
+                file.appendBE(UInt32(0))
+                file.appendBE(UInt16(0))
+                file.append(depth == 8 ? Data([10, 21, 32, 43]) : binary(UInt16(10), 321, 1322, 60443))
+                let opened = try PSDReader.readForEditing(file, labProfile: { _ in .sRGB }, labConversion: .init())
+                try #require(opened.canSaveInPlace)
+                var doc = opened.document
+                doc.layers[0].name = "Renamed"
+                let sample = try #require(doc.activeLayer?.inkRaster?.sample(at: .zero))
+                try DocumentIO.writeNative(doc, to: native)
+                for copy in [doc, try DocumentIO.read(from: native)] {
+                    let embed = tagged || !untagged
+                    #expect(ExportFormat.psd.fixedProfileSetting(for: copy) == embed)
+                    #expect(ExportFormat.tiff.fixedProfileSetting(for: copy) == true)
+                    var options = ExportOptions()
+                    options.embedColorProfile = ExportFormat.psd.fixedProfileSetting(for: copy) ?? true
+                    try DocumentIO.exportInks(copy, format: .psd, options: options, to: url)
+                    let output = try resources(at: url)
+                    var flag = output[1041]?.bytes
+                    #expect(try flag?.u8() == (untagged ? 1 : nil))
+                    #expect((output[1039] != nil) == (tagged || !untagged))
+                    let reopened = try DocumentIO.read(from: url)
+                    #expect(reopened.cmykProfile?.bytes == profile.bytes)
+                    #expect(reopened.activeLayer?.inkRaster?.sample(at: .zero) == sample)
+                }
+            }
+        }
+    }
+
     @Test(arguments: ["psd", "psb"], [ColorMode.rgb, .cmyk])
     func roundTripDocumentAnnotations(ext: String, mode: ColorMode) throws {
         try withIOTestDirectory { directory in

@@ -38,6 +38,7 @@ public enum ExportFormat: String, CaseIterable, Sendable, Identifiable, Codable 
     /// The format's gate and any size limit that applies to this canvas.
     package func unavailableReason(in mode: ColorMode, size: IntSize) -> String? {
         if let reason = unavailableReason(in: mode) { return reason }
+        if self == .psd, PSDSizeLimit.requiresPSB(size) { return PSDSizeLimit.dimensions.errorDescription }
         if self == .jpeg, mode == .cmyk, !CMYKJPEG.supportsSize(size) {
             return "This canvas is too large for CMYK JPEG export."
         }
@@ -106,7 +107,10 @@ public enum ExportFormat: String, CaseIterable, Sendable, Identifiable, Codable 
     }
 
     static func keepsUntaggedPSD(_ document: Document) -> Bool {
-        (document.colorMode == .rgb || document.usesGrayProfile)
+        if document.colorMode == .cmyk, let profile = document.cmykProfile {
+            return profile.origin == .assumed && profile.intentionallyUntagged
+        }
+        return (document.colorMode == .rgb || document.usesGrayProfile)
             && document.colorProfile.origin == .assumed
             && (document.exact16BitEditingUnavailableReason != nil || document.colorProfile.intentionallyUntagged)
     }
@@ -339,7 +343,9 @@ public enum DocumentIO {
         guard document.colorMode == .cmyk else { throw CMYKDocumentError.mixedStorage }
         if let reason = format.unavailableReason(in: document.colorMode) { throw IOError.unsupportedFormat(reason) }
         guard options.scale == 1 else { throw IOError.writeFailed("CMYK export requires actual size") }
-        guard options.embedColorProfile else { throw IOError.writeFailed("CMYK export requires its working profile") }
+        guard options.embedColorProfile || (format.isPSD && ExportFormat.keepsUntaggedPSD(document)) else {
+            throw IOError.writeFailed("CMYK export requires its working profile")
+        }
         switch format {
         case .chroma: try exportNative(document, options: options, to: url)
         case .psd, .psb:

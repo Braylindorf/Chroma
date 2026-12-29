@@ -74,6 +74,7 @@ enum PSDReader {
 
     private struct Resources {
         var resolution = 72.0
+        var printResolution: PrintResolution?
         var profile: CGColorSpace? { profileData.flatMap { CGColorSpace(iccData: $0 as CFData) } }
         var intentionallyUntagged = false
         var profileData: Data?
@@ -123,10 +124,17 @@ enum PSDReader {
                 try source.skip(count % 2)
                 switch id {
                 case 0x03ED where count >= 12:
-                    let horizontal = try body.u32()
-                    try body.skip(4)
-                    let vertical = try body.u32()
-                    if max(horizontal, vertical) > 0 { resolution = Double(horizontal > 0 ? horizontal : vertical) / 65536 }
+                    let x = try PrintResolution.Axis(body.number(UInt32.self), densityUnit: body.number(UInt16.self),
+                                                     lengthUnit: body.number(UInt16.self))
+                    let y = try body.number(UInt32.self)
+                    let vertical = try count >= 16
+                        ? PrintResolution.Axis(y, densityUnit: body.number(UInt16.self), lengthUnit: body.number(UInt16.self))
+                        : PrintResolution.Axis(y)
+                    let axes = PrintResolution(horizontal: x, vertical: vertical)
+                    if axes.primaryPPI > 0 {
+                        resolution = axes.primaryPPI
+                        printResolution = x == vertical && x == .init(x.fixedPPI) ? nil : axes
+                    }
                 case 1037 where count >= 4: globalLight.angle = Double(try body.i32())
                 case 1042 where count >= 1: effectsVisible = try body.u8() != 0
                 case 1049 where count >= 4: globalLight.altitude = Double(try body.i32())
@@ -781,6 +789,7 @@ enum PSDReader {
             try validateComposite(&source, header: header)
         }
         var document = Document(size: header.size, resolution: settings.resolution, workingProfile: profile, pixelFormat: header.format, layers: layers)
+        document.printResolution = settings.printResolution
         document.photoMetadata = settings.photoMetadata
         if layers.isEmpty {
             document.layers = []
@@ -804,6 +813,7 @@ enum PSDReader {
         if document.slices != settings.slices { losses.insert(.slices) }
         if header.mode == .cmyk {
             document.cmykProfile = try settings.profileData.map { try CMYKProfile(bytes: $0, origin: .embedded) } ?? .generic()
+            document.cmykProfile?.intentionallyUntagged = settings.intentionallyUntagged
             try document.validateInkStack()
         }
         // Unmarked opacity is a viewing fallback. Protect the original just as for a known saved channel.

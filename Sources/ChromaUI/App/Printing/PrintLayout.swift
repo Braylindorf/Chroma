@@ -73,12 +73,17 @@ nonisolated struct PrintLayout: Equatable, Sendable {
         document.resolution.isFinite && document.resolution > 0 ? document.resolution : 72
     }
 
+    static func verticalResolution(of document: Document) -> Double {
+        guard let axis = document.printResolution?.vertical, axis.ppi > 0 else { return resolution(of: document) }
+        return axis.ppi
+    }
+
     /// The document at its own resolution, with the pixel shape the canvas shows.
     static func actualSize(of document: Document) -> CGSize {
         let resolution = resolution(of: document)
         let aspect = document.pixelAspectRatio.isValid ? document.pixelAspectRatio.ratio : 1
         return CGSize(width: Double(max(document.size.width, 1)) * aspect * 72 / resolution,
-                      height: Double(max(document.size.height, 1)) * 72 / resolution)
+                      height: Double(max(document.size.height, 1)) * 72 / verticalResolution(of: document))
     }
 
     /// Where the whole image lies against page `page` (from 1), and the part of the page that shows it. From the bottom left.

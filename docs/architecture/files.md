@@ -148,7 +148,7 @@ Float32 conversions evaluate linear Display P3 before clipping for SDR.
 | 1.7 | A 16-bit RGB, Grayscale or Lab document declares or contains an exact UInt16 raster, including a cached text or shape raster. The manifest carries the RGB or Gray ICC and any declared raster extents, including the retained plane of a destructively cropped vector cache. |
 | 1.6 | Managed Grayscale uses a Gray `workingICC`. |
 | 1.5 | RGB with any working profile, including named system spaces, or another non-ink mode with a custom RGB profile. `workingICC` stores the bytes, origin and optional intentionally untagged flag. |
-| 1.4 | Native CMYK carries its `inkICC`, origin, swatches and process rasters. Optional `prefersExactInkProof` preserves the direct-proof preference for conversion to RGB or Grayscale. |
+| 1.4 | Native CMYK carries its `inkICC`, origin, optional `inkIntentionallyUntagged`, swatches and process rasters. Optional `prefersExactInkProof` preserves the direct-proof preference for conversion to RGB or Grayscale. |
 | 1.3 | The extended legacy layout records mode, depth and pixel aspect for modes using a legacy RGB space, such as 32-bit Grayscale, Bitmap and Lab. |
 
 For app saves and exports with masked effects, the embedded PNG samples the Metal composite in working
@@ -526,11 +526,19 @@ It writes 1041 whenever the flag is set, so both resources can coexist.
 The reader skips short optional resolution, lighting, effect visibility and untagged resources. Layer and global
 tagged blocks can omit their final padding. Each declared payload must still fit inside its enclosing section.
 
+ResolutionInfo (1005) stores two 16.16 densities and separate display units. `Document.resolution` uses
+horizontal ppi, falling back to vertical. The optional `printResolution` preserves unequal axes and
+nondefault units through PSD, PSB and native saves. Changing the shared resolution sets both axes to
+the new density. Pixel aspect is independent.
+
 [`PSDReader.Header`](../../Sources/ChromaIO/PSDReader.swift) reads both container versions. [`PSDWriter.write`](../../Sources/ChromaIO/PSDWriter.swift) selects PSB
 only for a .psb destination. It checks a matching composite, dimensions up
 to 300,000 per side and a representable signed layer-record count. PSD uses 32-bit section lengths
 and limits of 30,000 pixels per side and 2 GiB per file. PSB uses 64-bit layer and channel lengths.
-Channel writers check the PSD ceiling as they stream, allowing for the shorter of ZIP and PackBits.
+Save As disables PSD for an oversized canvas and switches an initial PSD choice to PSB. Export checks
+the same limit before asking for a filename. Channel writers check the PSD ceiling as they stream,
+allowing for the shorter of ZIP and PackBits. `PSDMergedChannels` unlinks its temporary planes before
+writing any samples, so the operating system releases them even if the process exits during a save.
 A `PSDSizeLimit` cancels atomic replacement. Save and Export offer a new PSB panel through
 [`PSBRetry`](../../Sources/ChromaUI/App/PSBRetry.swift). Accepting it queues the same snapshot and options
 with a new destination, replacement record and claim. The panel records the file in its acceptance
@@ -715,7 +723,10 @@ which doesn't call the file damaged.
 process channels. Layer transparency has its own channel. [`PSDWriter.writeCMYK`](../../Sources/ChromaIO/PSDWriter.swift) writes the
 merged image from process values with separate coverage. It preserves original ICC bytes in resources.
 Layer extents include hidden inks. Layer and group clipping flags remain editable in PSD, PSB and Chroma. [`PSDReader.read`](../../Sources/ChromaIO/PSDReader.swift) restores the embedded profile or assumes
-Generic CMYK if absent. It rejects extra spot/saved-selection channels and unsupported ink-layer features.
+Generic CMYK if absent. An explicit untagged flag (1041) survives Color Settings substitution and native
+saves. PSD and PSB omit an assumed CMYK profile only when that flag is set. If both ICC bytes and the
+flag are present, both survive. Assigning a profile replaces the source policy.
+The reader rejects extra spot/saved-selection channels and unsupported ink-layer features.
 [`PSDReader.readMask`](../../Sources/ChromaIO/PSDReader.swift) keeps byte-expandable CMYK masks in the
 legacy byte storage and stores other 16-bit CMYK mask codes as words.
 
@@ -898,7 +909,7 @@ macOS converts it for the printer. Printing reads a snapshot and changes neither
 | Piece | Role |
 | --- | --- |
 | [`DocumentPrinting`](../../Sources/ChromaUI/App/Printing/DocumentPrinting.swift) | Refuses with `EditorSession.printReason`, settles the document, and runs an `NSPrintOperation`. `EditorSession.printInfo` and `printOptions` keep the settings of a document's last print while it is open. `AppModel.printOptions` is the last scale used, which other documents start with. None of it is saved, and `NSPrintInfo.shared` is only copied. |
-| [`PrintLayout`](../../Sources/ChromaUI/App/Printing/PrintLayout.swift) | Places the image on whole sheets. Scale to fit fills the printable area. Actual size uses `Document.resolution` and the pixel aspect ratio. An image that fits the sheet is one page even where the printer can't reach its edges, and a larger one spreads over the printable area of several pages, left to right and then down. Page Setup's scale multiplies either choice. |
+| [`PrintLayout`](../../Sources/ChromaUI/App/Printing/PrintLayout.swift) | Places the image on whole sheets. Scale to fit fills the printable area. Actual size uses `Document.resolution`, a separate vertical print density when present, and the pixel aspect ratio. An image that fits the sheet is one page even where the printer can't reach its edges, and a larger one spreads over the printable area of several pages, left to right and then down. Page Setup's scale multiplies either choice. |
 | [`PrintJob` and `PrintView`](../../Sources/ChromaUI/App/Printing/PrintJob.swift) | Draw a page. The panel's preview asks for a responsive rendering and gets a small thumbnail. A print draws each page as one image. |
 | [`PrintRaster`](../../Sources/ChromaIO/PrintRaster.swift) | That image: 8 bits per channel for documents of up to 8 bits and 16 for the rest, tagged with the working profile. Native CMYK keeps its inks and exact ICC bytes. Lab, Bitmap and 32-bit Grayscale print in their RGB working profile. Rows are composited in bands as Core Graphics reads them. An image of 1200 or more pixels per printed inch is averaged in whole blocks down to 600 or more. |
 | [`PrintAccessory`](../../Sources/ChromaUI/App/Printing/PrintAccessory.swift) | The panel's scale and centering controls, and the size and page count they give. The panel redraws its preview when `revision` changes. |

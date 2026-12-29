@@ -5,6 +5,10 @@ import Foundation
 package enum PSDSizeLimit: LocalizedError {
     case bytes, dimensions
 
+    package static func requiresPSB(_ size: IntSize) -> Bool {
+        max(size.width, size.height) > 30_000
+    }
+
     package var errorDescription: String? {
         switch self {
         case .bytes: "PSD files can be up to 2 GiB. Choose PSB to save a larger file."

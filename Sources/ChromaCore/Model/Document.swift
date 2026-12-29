@@ -14,8 +14,12 @@ public struct Guide: Codable, Sendable, Hashable, Identifiable {
 /// which is what makes history snapshots and live previews simple.
 public struct Document: Sendable {
     public var size: IntSize
-    /// Pixels per inch (metadata, used by Image Size and export).
-    public var resolution: Double
+    /// Pixels per inch for Image Size and export. Changing the shared value sets both print axes.
+    public var resolution: Double {
+        didSet { if resolution != oldValue { printResolution = nil } }
+    }
+    /// Separate print densities and display units, when a file specifies more than a single ppi.
+    package var printResolution: PrintResolution?
     /// Descriptive metadata imported with the photo and shared by document snapshots.
     public var photoMetadata: PhotoMetadata?
     public var colorProfile: WorkingColorProfile

@@ -401,11 +401,13 @@ enum NativeDocument {
 private struct Manifest: Codable {
     let size: IntSize
     let resolution: Double
+    let printResolution: PrintResolution?
     let colorProfile: ColorProfile?
     let workingICC: WorkingColorProfile?
     let pixelFormat: PixelFormat?
     let inkICC: Data?
     let inkOrigin: CMYKProfile.Origin?
+    let inkIntentionallyUntagged: Bool?
     let prefersExactInkProof: Bool?
     let foregroundInk: CMYKSample?
     let backgroundInk: CMYKSample?
@@ -435,11 +437,13 @@ private struct Manifest: Codable {
         self.baseVersion = features == nil ? nil : baseVersion
         size = document.size
         resolution = document.resolution
+        printResolution = document.printResolution
         photoMetadata = document.photoMetadata.map(NativePhotoMetadata.init)
         workingICC = storesWorkingICC ? document.colorProfile : nil
         colorProfile = storesWorkingICC ? nil : document.colorProfile.legacyName ?? .sRGB
         inkICC = document.cmykProfile?.bytes
         inkOrigin = document.cmykProfile?.origin
+        inkIntentionallyUntagged = document.cmykProfile?.intentionallyUntagged == true ? true : nil
         prefersExactInkProof = document.colorMode == .cmyk && document.prefersExactInkProof ? true : nil
         foregroundInk = document.foregroundInk
         backgroundInk = document.backgroundInk
@@ -523,6 +527,7 @@ private struct Manifest: Codable {
         var document = Document(size: size, resolution: resolution, workingProfile: profile,
                                 pixelFormat: read.promotesAdditiveSixteen ? .rgba16u : storedFormat,
                                 layers: restored, background: nil)
+        if printResolution?.primaryPPI == resolution { document.printResolution = printResolution }
         // New documents get a default layer. A saved tree can be intentionally empty.
         document.layers = restored
         document.photoMetadata = photoMetadata?.value
@@ -558,6 +563,7 @@ private struct Manifest: Codable {
         }
         if let inkICC {
             document.cmykProfile = try CMYKProfile(bytes: inkICC, origin: inkOrigin ?? .embedded)
+            document.cmykProfile?.intentionallyUntagged = inkIntentionallyUntagged ?? false
             document.prefersExactInkProof = prefersExactInkProof == true
             document.foregroundInk = foregroundInk
             document.backgroundInk = backgroundInk

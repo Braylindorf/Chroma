@@ -525,7 +525,8 @@ public enum DocumentActions {
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
         panel.isExtensionHidden = false
-        panel.nameFieldStringValue = s.displayName
+        // The display name is the stem. It can itself end in a recognized extension.
+        panel.nameFieldStringValue = s.displayName + "." + initial.rawValue
         if let dir = s.fileURL?.deletingLastPathComponent() { panel.directoryURL = dir }
         if let omitted = s.omittedPSDData {
             panel.message = "Chroma couldn’t import \(omitted). Save a copy to keep the original file intact."
@@ -851,7 +852,7 @@ public enum DocumentActions {
         if let reason = format.unavailableReason(in: document.colorMode) { throw IOError.unsupportedFormat(reason) }
         if format.isPSD {
             try DocumentIO.validatePSDGroupDepth(document)
-            if format == .psd, max(document.size.width, document.size.height) > 30_000 { throw PSDSizeLimit.dimensions }
+            if format == .psd, PSDSizeLimit.requiresPSB(document.size) { throw PSDSizeLimit.dimensions }
         }
         if DocumentIO.canExportExact16Rows(document, format: format, options: options) {
             return try DocumentIO.exportExact16(document, format: format, options: options, to: url)
@@ -1107,14 +1108,17 @@ final class FormatPicker: NSObject {
 
     init(panel: NSSavePanel, selected initial: SaveFormat, document: Document) {
         self.panel = panel
-        let reason = DocumentIO.nativeGroupDepthReason(document)
-        selected = reason != nil && initial == .chroma ? .psb : initial
-        panel.allowedContentTypes = [selected.type]
+        let nativeReason = DocumentIO.nativeGroupDepthReason(document)
+        let psdReason = ExportFormat.psd.unavailableReason(in: document.colorMode, size: document.size)
+        let needsPSB = (nativeReason != nil && initial == .chroma) || (psdReason != nil && initial == .psd)
+        selected = needsPSB ? .psb : initial
+        Self.apply(selected, to: panel)
         popup = NSPopUpButton(frame: .zero, pullsDown: false)
         popup.addItems(withTitles: SaveFormat.allCases.map(\.title))
-        if let reason {
+        for (format, reason) in [(SaveFormat.chroma, nativeReason), (.psd, psdReason)] {
+            guard let reason else { continue }
             popup.autoenablesItems = false
-            popup.item(withTitle: SaveFormat.chroma.title)?.isEnabled = false
+            popup.item(withTitle: format.title)?.isEnabled = false
             panel.message = [panel.message, reason].filter { !$0.isEmpty }.joined(separator: " ")
         }
         popup.selectItem(at: SaveFormat.allCases.firstIndex(of: selected) ?? 0)
@@ -1133,7 +1137,15 @@ final class FormatPicker: NSObject {
 
     @objc private func changed() {
         selected = SaveFormat.allCases[max(popup.indexOfSelectedItem, 0)]
-        panel?.allowedContentTypes = [selected.type]
+        if let panel { Self.apply(selected, to: panel) }
+    }
+
+    private static func apply(_ format: SaveFormat, to panel: NSSavePanel) {
+        let name = panel.nameFieldStringValue as NSString
+        panel.allowedContentTypes = [format.type]
+        if let previous = SaveFormat(rawValue: name.pathExtension.lowercased()), previous != format {
+            panel.nameFieldStringValue = name.deletingPathExtension + "." + format.rawValue
+        }
     }
 }
 

@@ -172,8 +172,9 @@ nonisolated struct AssumedProfiles: Sendable {
         case .cmyk where doc.cmykProfile?.origin == .assumed:
             guard let current = doc.cmykProfile, let generic = try? CMYKProfile.generic(), current.digest == generic.digest,
                   let icc = cmyk,
-                  let profile = try? CMYKProfile(bytes: icc.bytes, origin: .assumed), profile.digest != current.digest
+                  var profile = try? CMYKProfile(bytes: icc.bytes, origin: .assumed), profile.digest != current.digest
             else { return doc }
+            profile.intentionallyUntagged = current.intentionallyUntagged
             doc.cmykProfile = profile
         default: break
         }
