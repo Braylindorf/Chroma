@@ -422,6 +422,40 @@ import Testing
         #expect(try Data(contentsOf: replacement) == Data("x".utf8))
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func refreshCannotUndoLocateOrANewerRefresh(staleFound: Bool, useLocate: Bool) async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let lib = library()
+        let root = ProjectLocation(projectID: lib.createProject().id)
+        let original = try makeFile("original.png")
+        let replacement = try makeFile("located.png")
+        let file = try #require(lib.add([original], to: root).first)
+        let initialPath = file.path, initialBookmark = file.bookmark
+        let gate = DispatchSemaphore(value: 0), ready = AsyncStream<Void>.makeStream()
+        let first = Task {
+            await lib.refresh(project: root.projectID) { path, bookmark in
+                #expect(path == initialPath && bookmark == initialBookmark)
+                ready.continuation.yield(())
+                if gate.wait(timeout: .now() + 15) == .timedOut { Issue.record("The project lookup timed out") }
+                return staleFound ? .found(path: "/older.png", refreshedBookmark: Data([1])) : .missing
+            }
+        }
+        var started = ready.stream.makeAsyncIterator()
+        _ = await started.next()
+        if useLocate {
+            lib.relocate(file.id, to: replacement)
+        } else {
+            await lib.refresh(project: root.projectID)
+        }
+        let current = lib.file(file.id)
+        gate.signal()
+        await first.value
+        #expect(!lib.missing.contains(file.id))
+        #expect(current?.path == (useLocate ? replacement : original).standardizedFileURL.path)
+        #expect(lib.file(file.id) == current)
+        #expect(library().file(file.id) == current)
+    }
+
     @Test func movedDocumentsResolveAndMissingOnesAreFlagged() async throws {
         let lib = library()
         let p = lib.createProject(named: "P")
@@ -476,14 +510,59 @@ import Testing
         #expect(!lib.accept([.folder(folder.id)], at: here))   // into itself: refused
     }
 
-    @Test func unreadableStoreIsSetAsideNotOverwritten() throws {
+    @Test func failedRecoveryKeepsTheOriginalAfterEdits() throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
         let store = dir.appendingPathComponent("Projects.json")
-        try Data("{ not json".utf8).write(to: store)
+        let original = Data("{ damaged".utf8)
+        try original.write(to: store)
+        let fm = FileManager.default
+        try fm.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+        let lib = library()
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
+        let problem = try #require(lib.storageProblem)
+        #expect(problem.contains("couldn't set aside"))
+        #expect(problem.contains("won't be saved"))
+        lib.createProject()
+        #expect(try Data(contentsOf: store) == original)
+        #expect(lib.storageProblem == problem)
+        #expect(library().projects.isEmpty)
+    }
+
+    @Test func readFailureIsDifferentFromFirstLaunch() throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let empty = library()
+        #expect(empty.storageProblem == nil)
+        let original = empty.createProject(named: "Original")
+        let store = empty.storeURL
+        let fm = FileManager.default
+        try fm.setAttributes([.posixPermissions: 0o000], ofItemAtPath: store.path)
+        let lib = library()
+        try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: store.path)
+        #expect(lib.storageProblem?.contains("won't be saved") == true)
+        lib.createProject()
+        #expect(library().projects == [original])
+    }
+
+    @Test func unreadableStoreIsSetAsideNotOverwritten() throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = dir.appendingPathComponent("Projects.json")
+        let older = Data("earlier recovery".utf8), damaged = Data("{ not json".utf8)
+        let now = Int(Date().timeIntervalSince1970)
+        let occupied = (now...now + 2).map { dir.appendingPathComponent("Projects.unreadable-\($0).json") }
+        for path in occupied { try older.write(to: path) }
+        try damaged.write(to: store)
         let lib = library()
         #expect(lib.projects.isEmpty)
-        #expect(lib.storageProblem != nil)
-        let kept = try FileManager.default.contentsOfDirectory(atPath: dir.path).filter { $0.contains("unreadable") }
+        let project = lib.createProject(named: "Fresh")
+        #expect(library().projects == [project])
+        let earlierNames = Set(occupied.map(\.lastPathComponent))
+        let kept = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.contains("unreadable") && !earlierNames.contains($0.lastPathComponent) }
         #expect(kept.count == 1)
+        let backup = try #require(kept.first)
+        #expect(lib.storageProblem == "Chroma couldn't read your projects, so it set the file aside as “\(backup.lastPathComponent)”.")
+        #expect(try Data(contentsOf: backup) == damaged)
+        for path in occupied { #expect(try Data(contentsOf: path) == older) }
     }
 }
 
