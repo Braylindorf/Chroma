@@ -226,10 +226,13 @@ import Testing
         var stroke = StrokeEffect(); stroke.size = 6; stroke.color = RGBA(r: 1, g: 0, b: 0); stroke.position = .outside
         style.stroke = stroke
         var shadow = DropShadowEffect(); shadow.opacity = 0.5; shadow.distance = 10; shadow.size = 4
+        // Multiply would depend on the background below the empty merge target.
+        shadow.blendMode = .normal
         style.dropShadow = shadow
         s.setLayerStyle(top, style, commit: "Layer Style")
         let before = flat(s)
         #expect(before.color(57, 100).r > 0.9, "stroke drawn outside the box")
+        #expect(s.availability.mergeDown == nil)
         s.mergeDown()
         #expect(s.document.layer(s.document.activeLayerID!)?.style == nil, "merged layer keeps no style")
         let after = flat(s)
